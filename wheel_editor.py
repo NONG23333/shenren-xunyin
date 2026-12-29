@@ -328,6 +328,7 @@ class WheelEditorMixin:
         self._size_preview_job = None
         self._size_preview_hide_job = None
         self._size_preview_hold = False
+        self._size_preview_active = False
 
     def _we_stepper(self, parent, label, dec_cmd, inc_cmd):
         row = tk.Frame(parent, bg=BG)
@@ -427,6 +428,15 @@ class WheelEditorMixin:
         opacity = float(preset.get("opacity", 0.95))
         size = int(self.lib.state.get("wheel_size", preset.get("size", 520)))
         S = int(getattr(self, "_preview_canvas_size", PREVIEW_SIZE))
+        if getattr(self, "_size_preview_active", False):
+            # 拖动大小滑块期间只显示屏幕上的真实尺寸预览，这里收起编辑预览，
+            # 避免两个转盘重叠以及背景蒙层频闪。
+            cv.create_text(S / 2.0, S / 2.0 - 14, text="实际大小预览中…",
+                           fill=TEXT, font=("Microsoft YaHei UI", 12, "bold"))
+            cv.create_text(S / 2.0, S / 2.0 + 18,
+                           text="请看屏幕正中的转盘\n松开滑块后恢复编辑预览",
+                           fill=MUTED, font=("Microsoft YaHei UI", 9), justify="center")
+            return
         if wheel_render.available() and ImageTk is not None:
             display = self._preview_display_size(size)
             top = "预览 · %d 扇区 · %d 格" % (n, len(items))
@@ -1058,6 +1068,9 @@ class WheelEditorMixin:
     def _render_size_preview(self):
         self._size_preview_job = None
         try:
+            if not getattr(self, "_size_preview_active", False):
+                self._size_preview_active = True
+                self._we_draw_preview()
             from soundboard import WheelOverlay
             ov = getattr(self, "_size_preview_overlay", None)
             if ov is None:
@@ -1074,6 +1087,8 @@ class WheelEditorMixin:
 
     def _hide_size_preview(self, destroy=False):
         self._size_preview_hold = False
+        was_active = getattr(self, "_size_preview_active", False)
+        self._size_preview_active = False
         for attr in ("_size_preview_job", "_size_preview_hide_job"):
             job = getattr(self, attr, None)
             if job is not None:
@@ -1095,6 +1110,11 @@ class WheelEditorMixin:
                     pass
                 self._size_preview_overlay = None
         self._size_preview_pages = None
+        if was_active:
+            try:
+                self._we_draw_preview()
+            except Exception:
+                pass
 
     def _wheel_size_step(self, delta):
         """Programmatic step (kept for tests/old callers); UI uses the slider."""
