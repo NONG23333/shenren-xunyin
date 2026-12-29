@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Build output
+build/
+dist/
+分发/
+*.spec
+
+# Local runtime data (never publish user's audio or settings)
+语音包/
+语音包_配置.json
+语音包_配置.json.tmp
+语音包_日志.txt
+语音包_*.lock
+*.lock
+*.log
+*.tmp
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

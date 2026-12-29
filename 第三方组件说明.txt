@@ -1,0 +1,89 @@
+神人讯音 — 第三方组件说明
+==========================
+
+1. VB-CABLE（VB-Audio）
+   用途：虚拟声卡驱动，把播放器输出变成可供语音软件采集的虚拟麦克风。
+   来源：https://vb-cable.com
+   性质：捐赠软件（donationware），不是开源软件。
+   分发：程序随包附带官方 VBCABLE_Driver_Pack46.zip，原样未修改。
+         安装时由程序解压并启动官方安装程序（VBCABLE_Setup_x64.exe），不修改驱动文件，
+         不做静默安装。VB-CABLE 是 donationware，all participations are welcome。
+         授权与再分发条款：https://vb-audio.com/Services/licensing.htm
+   版权：Vincent Burel / VB-Audio Software。所有权利归原作者所有。
+
+2. miniaudio（Python 绑定 + miniaudio + stb_vorbis）
+   用途：内置音频解码（mp3 / wav / flac / ogg）。
+   许可：MIT License。
+   版权：Python bindings Copyright (c) 2019 Irmen de Jong；
+         miniaudio Copyright 2019 David Reid；stb_vorbis Copyright (c) 2017 Sean Barrett。
+
+3. sounddevice
+   用途：WASAPI 音频设备枚举、播放与采集。
+   许可：MIT License。版权：Copyright (c) 2015-2025 Matthias Geier。
+   依赖：PortAudio（MIT License）。
+
+4. numpy
+   用途：音频数据处理。
+   许可：BSD 3-Clause License。版权：NumPy Developers。
+
+5. winappaudiorouter
+   用途：按进程重定向音频输出、切换系统默认录音设备。
+   许可：MIT License。来源：https://github.com/rostok2112/winappaudiorouter
+
+6. PyInstaller
+   用途：仅用于构建本程序的可执行文件。
+   许可：GPL v2 或更高版本，附特别例外（允许打包后的程序采用任意许可）。
+   来源：https://www.pyinstaller.org
+
+7. Python
+   用途：运行时。许可：Python Software Foundation License。
+
+8. Pillow
+   用途：生成抗锯齿的圆角卡片/按钮/开关图片（运行时把 PNG 交给 Tk）。
+   许可：MIT-CMU（HPND）License。来源：https://python-pillow.org
+
+9. FFmpeg（可选，未随分发包附带）
+   用途：m4a / aac / wma / opus 等格式的可选解码回退；如果用户系统已安装 ffmpeg，程序会自动调用。
+   来源：https://ffmpeg.org 。分发包不包含 ffmpeg 二进制。
+
+10. comtypes
+    用途：winappaudiorouter 的 Windows COM 接口封装（随 winappaudiorouter 间接打包）。
+    许可：MIT License。来源：https://github.com/enthought/comtypes
+
+11. pycaw
+    用途：winappaudiorouter 的 Windows 音频会话控制依赖（间接打包）。
+    许可：MIT License。来源：https://github.com/AndreMiras/pycaw
+
+12. cffi / pycparser
+    用途：sounddevice、miniaudio 的 C 接口绑定依赖（间接打包）。
+    许可：cffi 为 MIT License；pycparser 为 BSD 3-Clause License。
+    来源：https://cffi.readthedocs.io 、https://github.com/eliben/pycparser
+
+13. psutil
+    用途：winappaudiorouter 的进程查询依赖（间接打包）。
+    许可：BSD 3-Clause License。来源：https://github.com/giampaolo/psutil
+
+14. pywin32
+    用途：Windows COM / Win32 API 的 Python 绑定（间接打包）。
+    许可：Python Software Foundation License。来源：https://github.com/mhammond/pywin32
+
+15. PyYAML
+    用途：winappaudiorouter 的配置读取依赖（间接打包）。
+    许可：MIT License。来源：https://pyyaml.org
+
+16. charset-normalizer
+    用途：winappaudiorouter 的字符集检测依赖（间接打包）。
+    许可：MIT License。来源：https://github.com/jawah/charset_normalizer
+
+17. Tcl / Tk
+    用途：图形界面运行时（随 Python 打包）。
+    许可：Tcl/Tk License（BSD 风格）。来源：https://www.tcl.tk
+
+其他说明
+--------
+- 本程序不集成、不调用、不修改任何其他音效/语音类应用；分发包内没有这些应用的
+  代码、界面、图标、截图或素材。
+- 转盘上方的音源栏只读取当前系统会话的进程名 / 窗口标题，用于列出正在发声的程序；
+  程序名来自系统本身，不是本程序内置的第三方名单，也不代表与本程序有任何关联。
+- 程序图标（app.ico / app_*.png）和界面小图标由 make_icons.py 用 Pillow 以代码
+  （矩形、圆、弧线、文字）原创绘制，未嵌入或裁剪任何外部图片、表情包或参考图。
