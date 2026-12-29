@@ -61,7 +61,7 @@
 - 瞄准到某个程序并等待读条 = 按住期间把该程序声音转播给队友（物理麦暂停混入，松手恢复）；
 - 瞄准到物理麦 = 停止转播，回到只用物理麦说话。
 
-![独立音源栏](docs/screenshots/source-dock.png)
+![独立音源栏](docs/screenshots/source-dock-clean.png)
 
 ### 虚拟麦克风与三路音量
 
@@ -77,7 +77,7 @@
 - 把鼠标停在主要文字或按钮上，会显示一句功能说明；
 - 程序图标和界面小图标由 `make_icons.py` 用 Pillow 以代码绘制，未嵌入外部图片。
 
-![新用户引导](docs/screenshots/onboarding.png)
+![新用户引导](docs/screenshots/onboarding-clean.png)
 
 ## 下载与安装
 
