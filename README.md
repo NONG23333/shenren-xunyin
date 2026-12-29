@@ -178,6 +178,11 @@ docs/screenshots/        README 截图
 
 [MIT](LICENSE) © 2026 NONG23333
 
+## 宣传素材
+
+- [宣传海报（QQ 群分发用）](promo/神人讯音_宣传海报.png)
+- [QQ 群宣传文案](promo/QQ群宣传文案.txt)
+
 ---
 
 ## English overview
