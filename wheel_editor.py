@@ -149,13 +149,15 @@ class WheelEditorMixin:
         pf = tk.Frame(left, bg=BG)
         pf.pack(fill="x", pady=(0, 10))
         self.preset_canvas = tk.Canvas(pf, width=230, height=146, bg=BG,
-                                       highlightthickness=0, bd=0)
+                                       highlightthickness=0, bd=0, yscrollincrement=22)
         psb = (make_scrollbar(pf, self.preset_canvas.yview) if make_scrollbar is not None
                else tk.Scrollbar(pf, orient="vertical", command=self.preset_canvas.yview,
                                  bg=CARD2, troughcolor=BG, highlightthickness=0, bd=0, width=10))
         self.preset_canvas.configure(yscrollcommand=psb.set)
         psb.pack(side="right", fill="y")
         self.preset_canvas.pack(side="left", fill="both", expand=True)
+        if getattr(self, "_scroll_hub", None) is not None:
+            self._scroll_hub.add(pf, self.preset_canvas)
         self.preset_inner = tk.Frame(self.preset_canvas, bg=BG)
         self._preset_inner_win = self.preset_canvas.create_window((0, 0), window=self.preset_inner, anchor="nw")
         self.preset_inner.bind("<Configure>", lambda e: self.preset_canvas.configure(scrollregion=self.preset_canvas.bbox("all")))
@@ -168,13 +170,15 @@ class WheelEditorMixin:
         lf = tk.Frame(left, bg=BG)
         lf.pack(fill="both", expand=True)
         self.wheel_lib_canvas = tk.Canvas(lf, width=232, height=230, bg=BG,
-                                          highlightthickness=0, bd=0)
+                                          highlightthickness=0, bd=0, yscrollincrement=22)
         lsb = (make_scrollbar(lf, self.wheel_lib_canvas.yview) if make_scrollbar is not None
                else tk.Scrollbar(lf, orient="vertical", command=self.wheel_lib_canvas.yview,
                                  bg=CARD2, troughcolor=BG, highlightthickness=0, bd=0, width=10))
         self.wheel_lib_canvas.configure(yscrollcommand=lsb.set)
         lsb.pack(side="right", fill="y")
         self.wheel_lib_canvas.pack(side="left", fill="both", expand=True)
+        if getattr(self, "_scroll_hub", None) is not None:
+            self._scroll_hub.add(lf, self.wheel_lib_canvas)
         self.wheel_lib_inner = tk.Frame(self.wheel_lib_canvas, bg=BG)
         self._wheel_lib_win = self.wheel_lib_canvas.create_window(
             (0, 0), window=self.wheel_lib_inner, anchor="nw")
@@ -188,14 +192,19 @@ class WheelEditorMixin:
         # ---- center: preview ----
         center = tk.Frame(body, bg=BG)
         center.grid(row=0, column=1, sticky="nsew")
-        self.wheel_preview = tk.Canvas(center, width=PREVIEW_SIZE, height=PREVIEW_SIZE,
+        holder = tk.Frame(center, bg=BG)
+        holder.pack(fill="both", expand=True)
+        self._wheel_preview_holder = holder
+        self._preview_canvas_size = PREVIEW_SIZE
+        self.wheel_preview = tk.Canvas(holder, width=PREVIEW_SIZE, height=PREVIEW_SIZE,
                                        bg=BG, highlightthickness=0, bd=0, cursor="hand2")
-        self.wheel_preview.pack(anchor="n")
+        self.wheel_preview.pack(expand=True, anchor="center")
         self.wheel_preview.bind("<ButtonPress-1>", self._on_wheel_preview_press)
         self.wheel_preview.bind("<B1-Motion>", self._on_wheel_drag_motion)
         self.wheel_preview.bind("<ButtonRelease-1>", self._on_wheel_drag_release)
         self.wheel_preview.bind("<Button-3>", self._on_wheel_preview_right)
         self.wheel_preview.bind("<Double-Button-1>", self._on_wheel_preview_right)
+        holder.bind("<Configure>", self._on_wheel_preview_holder_configure)
         tk.Label(center, text="拖左侧语音包到格子可放置；点格子选中，右键或双击可写备注",
                  bg=BG, fg=MUTED, font=("Microsoft YaHei UI", 8)).pack(pady=(6, 0))
 
@@ -203,13 +212,15 @@ class WheelEditorMixin:
         rcol = tk.Frame(body, bg=BG)
         rcol.grid(row=0, column=2, sticky="nse", padx=(14, 0))
         self.wheel_right_canvas = tk.Canvas(rcol, bg=BG, width=222, highlightthickness=0,
-                                            bd=0)
+                                            bd=0, yscrollincrement=22)
         rsb = (make_scrollbar(rcol, self.wheel_right_canvas.yview) if make_scrollbar is not None
                else tk.Scrollbar(rcol, orient="vertical", command=self.wheel_right_canvas.yview,
                                  bg=CARD2, troughcolor=BG, highlightthickness=0, bd=0, width=10))
         self.wheel_right_canvas.configure(yscrollcommand=rsb.set)
         rsb.pack(side="right", fill="y")
         self.wheel_right_canvas.pack(side="left", fill="both", expand=True)
+        if getattr(self, "_scroll_hub", None) is not None:
+            self._scroll_hub.add(rcol, self.wheel_right_canvas)
         right = tk.Frame(self.wheel_right_canvas, bg=BG)
         self._wheel_right_win = self.wheel_right_canvas.create_window(
             (0, 0), window=right, anchor="nw")
@@ -218,15 +229,6 @@ class WheelEditorMixin:
         self.wheel_right_canvas.bind("<Configure>", lambda e: self.wheel_right_canvas.itemconfigure(
             self._wheel_right_win, width=e.width))
 
-        def _right_wheel(e):
-            try:
-                self.wheel_right_canvas.yview_scroll(int(-e.delta / 120), "units")
-            except Exception:
-                pass
-        self.wheel_right_canvas.bind("<Enter>", lambda e: self.wheel_right_canvas.bind_all(
-            "<MouseWheel>", _right_wheel))
-        self.wheel_right_canvas.bind("<Leave>", lambda e: self.wheel_right_canvas.unbind_all(
-            "<MouseWheel>"))
         tk.Label(right, text="转盘外观", bg=BG, fg=TEXT,
                  font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w", pady=(0, 4))
         self.wheel_sectors_lbl = self._we_stepper(right, "扇区数",
@@ -399,7 +401,22 @@ class WheelEditorMixin:
             ratio = max(0.0, min(1.0, float(actual_size) / float(wheel_model.WHEEL_MAX_SIZE)))
         except Exception:
             ratio = 0.5
-        return int(max(190, min(432, round(432.0 * (ratio ** 0.35)))))
+        try:
+            limit = max(190, int(getattr(self, "_preview_canvas_size", PREVIEW_SIZE)) - 12)
+        except Exception:
+            limit = 428
+        return int(max(190, min(limit, round(float(limit) * (ratio ** 0.35)))))
+
+    def _on_wheel_preview_holder_configure(self, event):
+        try:
+            avail = min(int(event.width) - 8, int(event.height) - 8)
+            new_size = max(360, min(860, int(avail)))
+            if new_size != getattr(self, "_preview_canvas_size", PREVIEW_SIZE):
+                self._preview_canvas_size = new_size
+                self.wheel_preview.configure(width=new_size, height=new_size)
+                self._we_draw_preview()
+        except Exception:
+            pass
 
     def _we_draw_preview(self):
         cv = self.wheel_preview
@@ -409,6 +426,7 @@ class WheelEditorMixin:
         items = self._we_items()
         opacity = float(preset.get("opacity", 0.95))
         size = int(self.lib.state.get("wheel_size", preset.get("size", 520)))
+        S = int(getattr(self, "_preview_canvas_size", PREVIEW_SIZE))
         if wheel_render.available() and ImageTk is not None:
             display = self._preview_display_size(size)
             top = "预览 · %d 扇区 · %d 格" % (n, len(items))
@@ -418,9 +436,9 @@ class WheelEditorMixin:
                 title=(preset.get("name") or "转盘"),
                 subtitle=("自动跟随库存" if preset.get("mode") == "auto" else "手动排布 · 可拖动"),
                 top_label=top, footer=footer, alpha=opacity)
-            bg = wheel_render.make_preview_backdrop(PREVIEW_SIZE)
+            bg = wheel_render.make_preview_backdrop(S)
             if wheel_img is not None and bg is not None:
-                off = (PREVIEW_SIZE - display) // 2
+                off = (S - display) // 2
                 bg.alpha_composite(wheel_img, (max(0, off), max(0, off)))
                 self._wheel_preview_photo = ImageTk.PhotoImage(bg.convert("RGB"))
                 cv.create_image(0, 0, anchor="nw", image=self._wheel_preview_photo)
@@ -428,11 +446,10 @@ class WheelEditorMixin:
         # ---- Pillow-less fallback (legacy Canvas drawing) ----
         if preset.get("mode") == "manual":
             pass
-        sc = PREVIEW_SIZE / 520.0
-        S = PREVIEW_SIZE
+        sc = S / 520.0
         c = S / 2.0
-        R, r = PREVIEW_R * (S / PREVIEW_SIZE), PREVIEW_RING * (S / PREVIEW_SIZE)
-        outer = 204.0 * (S / PREVIEW_SIZE)
+        R, r = 232.0 * sc, 78.0 * sc
+        outer = 250.0 * sc
         base_col = wheel_model.blend_color(preset.get("base_color", "#1f1f2b"), BG, 1 - opacity)
         hi_col = wheel_model.blend_color(preset.get("highlight_color", "#7b61ff"), BG, 1 - opacity)
         txt_col = wheel_model.blend_color(preset.get("text_color", "#eef0f6"), BG, 1 - opacity)
@@ -471,8 +488,8 @@ class WheelEditorMixin:
                            fill=fg_num, font=("Microsoft YaHei UI", 9, "bold"))
             cv.create_text(tx, ty + 9, text=short, fill=fg, width=90,
                            font=("Microsoft YaHei UI", 8, "bold" if sel else "normal"))
-        cv.create_oval(c - PREVIEW_CENTER, c - PREVIEW_CENTER,
-                       c + PREVIEW_CENTER, c + PREVIEW_CENTER,
+        cc = PREVIEW_CENTER * sc
+        cv.create_oval(c - cc, c - cc, c + cc, c + cc,
                        fill=wheel_model.blend_color(base_col, "#000000", 0.5),
                        outline=(hi_col if self._wheel_editor_sel is not None else outline_col), width=2)
         cv.create_text(c, c - 8, text=(preset.get("name") or "转盘"), fill="#ffffff",
@@ -827,15 +844,11 @@ class WheelEditorMixin:
             return None
         dx, dy = x_root - cx, y_root - cy
         dist = math.hypot(dx, dy)
-        w = max(1, self.wheel_preview.winfo_width())
-        ring_r = PREVIEW_RING * w / PREVIEW_SIZE
-        outer_r = PREVIEW_R * w / PREVIEW_SIZE
-        # keep in sync with the rendered preview scale
         disp = self._preview_display_size(int(self.lib.state.get(
             "wheel_size", self._we_active().get("size", 520))))
-        ratio = disp / float(PREVIEW_SIZE)
-        ring_r *= ratio
-        outer_r *= ratio
+        sc = disp / 520.0
+        ring_r = 78.0 * sc
+        outer_r = 232.0 * sc
         if dist < ring_r * 0.85 or dist > outer_r * 1.08:
             return None
         deg = (math.degrees(math.atan2(dy, dx)) + 90.0) % 360.0

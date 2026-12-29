@@ -91,17 +91,22 @@ def apply_scrollbar_style(palette):
             pass
         style.layout("Slim.Vertical.TScrollbar", [
             ("Vertical.Scrollbar.trough", {
-                "children": [("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})],
+                "children": [
+                    ("Vertical.Scrollbar.uparrow", {"side": "top", "sticky": ""}),
+                    ("Vertical.Scrollbar.downarrow", {"side": "bottom", "sticky": ""}),
+                    ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"}),
+                ],
                 "sticky": "ns"})])
         style.configure("Slim.Vertical.TScrollbar",
-                        troughcolor=palette["bg"], background=palette["card2"],
-                        darkcolor=palette["card2"], lightcolor=palette["card2"],
+                        troughcolor=palette["bg"], background=palette["line"],
+                        darkcolor=palette["line"], lightcolor=palette["line"],
                         bordercolor=palette["bg"], arrowcolor=palette["muted"],
-                        gripcount=0, arrowsize=0, width=8)
+                        gripcount=0, arrowsize=13, width=14)
         style.map("Slim.Vertical.TScrollbar",
                   background=[("active", palette["on"]), ("pressed", palette["on"])],
                   darkcolor=[("active", palette["on"]), ("pressed", palette["on"])],
-                  lightcolor=[("active", palette["on"]), ("pressed", palette["on"])])
+                  lightcolor=[("active", palette["on"]), ("pressed", palette["on"])],
+                  arrowcolor=[("active", palette["on_tx"]), ("pressed", palette["on_tx"])])
     except Exception:
         pass
 
@@ -571,3 +576,57 @@ class ToolTipManager:
         self._cancel()
         self.hide()
         self.count = 0
+
+
+class ScrollHub:
+    """Route the mouse wheel to the scrollable area under the pointer.
+
+    All scroll canvases register (area_widget, canvas). A single bind_all
+    handler walks up from the widget under the pointer, so multiple canvases
+    and their scrollbars no longer fight over <MouseWheel> or unbind each
+    other on Enter/Leave.
+    """
+
+    def __init__(self, master):
+        self.master = master
+        self._areas = []
+        try:
+            master.bind_all("<MouseWheel>", self.on_wheel, add="+")
+        except Exception:
+            pass
+
+    def clear(self):
+        self._areas = []
+
+    def add(self, area, canvas):
+        """Register a visible area whose wheel events scroll ``canvas``."""
+        if area is None or canvas is None:
+            return
+        self._areas.append((area, canvas))
+
+    def _canvas_for(self, widget):
+        w = widget
+        while w is not None:
+            for area, cv in self._areas:
+                if w == area:
+                    return cv
+            try:
+                w = w.master
+            except Exception:
+                break
+        return None
+
+    def on_wheel(self, event):
+        cv = self._canvas_for(getattr(event, "widget", None))
+        if cv is None:
+            return
+        try:
+            delta = int(getattr(event, "delta", 0) or 0)
+            if delta == 0:
+                return
+            steps = -int(delta / 120)
+            if steps == 0:
+                steps = -1 if delta > 0 else 1
+            cv.yview_scroll(steps, "units")
+        except Exception:
+            pass

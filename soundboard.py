@@ -229,12 +229,13 @@ def apply_window_icon(win):
 
 try:
     from ui_kit import (ToggleSwitch, RoundedButton, RoundedCard, make_scrollbar,
-                        apply_scrollbar_style, ToolTipManager)
+                        apply_scrollbar_style, ToolTipManager, ScrollHub)
 except Exception:          # 兼容旧部署：没有 ui_kit 时退回原生控件
     ToggleSwitch = RoundedButton = RoundedCard = None
     make_scrollbar = None
     apply_scrollbar_style = None
     ToolTipManager = None
+    ScrollHub = None
 
 
 # ────────────────────────── 快捷键解析 ──────────────────────────
@@ -2478,6 +2479,7 @@ class SoundBoardWindow(WheelEditorMixin):
         self._monitor_volume = st.get("monitor_volume", self._volume)
         self._preview_volume = st.get("preview_volume", self._volume)
         self.ptt_key = normalize_hotkey(st.get("ptt_key") or "") or "k"
+        self._scroll_hub = ScrollHub(self.win) if ScrollHub is not None else None
         self._build()
         self._refresh_devices(initial=True)
         self._rebuild_grid()
@@ -2542,6 +2544,11 @@ class SoundBoardWindow(WheelEditorMixin):
     def _build(self):
         st = self.lib.get()
         apply_window_icon(self.win)
+        try:
+            if self._scroll_hub is not None:
+                self._scroll_hub.clear()
+        except Exception:
+            pass
         self.ui_root = tk.Frame(self.win, bg=BG)
         self.ui_root.pack(fill="both", expand=True)
 
@@ -3170,7 +3177,8 @@ class SoundBoardWindow(WheelEditorMixin):
         # 音效网格（可滚动）
         grid_wrap = tk.Frame(parent, bg=BG)
         grid_wrap.pack(fill="both", expand=True, pady=(4, 0))
-        self.canvas = tk.Canvas(grid_wrap, bg=BG, highlightthickness=0, bd=0, height=110)
+        self.canvas = tk.Canvas(grid_wrap, bg=BG, highlightthickness=0, bd=0, height=110,
+                                yscrollincrement=18)
         if make_scrollbar is not None:
             self.vsb = make_scrollbar(grid_wrap, self.canvas.yview)
         else:
@@ -3178,13 +3186,15 @@ class SoundBoardWindow(WheelEditorMixin):
                                     bg=CARD2, troughcolor=BG, activebackground=ON_DIM,
                                     highlightthickness=0, bd=0, width=10)
         self.canvas.configure(yscrollcommand=self.vsb.set)
+        if getattr(self, "_scroll_hub", None) is not None:
+            self._scroll_hub.add(grid_wrap, self.canvas)
         self.vsb.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True)
         self.inner = tk.Frame(self.canvas, bg=BG)
         self._inner_win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
         self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._inner_win, width=e.width))
-        self.canvas.bind_all("<MouseWheel>", self._on_mousewheel, add="+")
+        self.canvas.bind("<Configure>", self._on_library_canvas_configure)
+        self._grid_cols = 3
 
     # ---------- 界面小部件 ----------
     def _section(self, parent, icon, title, subtitle=""):
@@ -3269,12 +3279,48 @@ class SoundBoardWindow(WheelEditorMixin):
             menu.add_separator()
             menu.add_command(label="刷新设备列表", command=self._refresh_devices)
 
-    def _on_mousewheel(self, event):
+    def _library_cols_for_width(self, width):
         try:
-            if self.win.winfo_exists():
-                self.canvas.yview_scroll(int(-event.delta / 120), "units")
+            width = int(width)
+        except Exception:
+            width = 0
+        if width <= 1:
+            try:
+                width = max(600, int(self.win.winfo_width()) - 320)
+            except Exception:
+                width = 900
+        # each tile wants roughly 300px; 3 columns minimum, 6 columns maximum
+        cols = int((width + 18) // 312)
+        return max(3, min(6, cols))
+
+    def _configure_library_columns(self, cols):
+        try:
+            for c in range(8):
+                self.inner.grid_columnconfigure(c, weight=0, uniform="")
+            for c in range(max(1, int(cols))):
+                self.inner.grid_columnconfigure(c, weight=1, uniform="tile")
         except Exception:
             pass
+
+    def _layout_library_tiles(self, cols):
+        self._grid_cols = int(cols)
+        self._configure_library_columns(cols)
+        try:
+            for idx, (_sid, tile) in enumerate(getattr(self, "_tiles", {}).items()):
+                r, c = divmod(idx, int(cols))
+                tile["card"].grid_configure(row=r, column=c)
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        except Exception:
+            pass
+
+    def _on_library_canvas_configure(self, event):
+        try:
+            self.canvas.itemconfigure(self._inner_win, width=event.width)
+        except Exception:
+            pass
+        cols = self._library_cols_for_width(event.width)
+        if cols != getattr(self, "_grid_cols", None):
+            self._layout_library_tiles(cols)
 
     # ---------- 输出设备 ----------
     def _refresh_devices(self, initial=False):
@@ -4272,7 +4318,8 @@ class SoundBoardWindow(WheelEditorMixin):
 
         if not sounds:
             wrap = tk.Frame(self.inner, bg=BG)
-            wrap.grid(row=0, column=0, columnspan=3, pady=(42, 16))
+            cols = self._library_cols_for_width(self.canvas.winfo_width())
+            wrap.grid(row=0, column=0, columnspan=cols, pady=(42, 16))
             empty_img = load_icon("app_64.png", 56)
             if empty_img is not None:
                 tk.Label(wrap, image=empty_img, bg=BG).pack()
@@ -4285,15 +4332,12 @@ class SoundBoardWindow(WheelEditorMixin):
             self._btn(wrap, "添加第一段音频", self._add_files, accent=True,
                       icon="plus").pack(pady=(16, 0))
         else:
-            cols = 3
-            for c in range(cols):
-                self.inner.grid_columnconfigure(c, weight=1, uniform="tile")
+            cols = self._library_cols_for_width(self.canvas.winfo_width())
             for idx, snd in enumerate(sounds):
                 r, c = divmod(idx, cols)
                 self._make_tile(r, c, snd)
-        self.inner.grid_columnconfigure(0, weight=1, uniform="tile")
-        self.inner.grid_columnconfigure(1, weight=1, uniform="tile")
-        self.inner.grid_columnconfigure(2, weight=1, uniform="tile")
+        self._grid_cols = cols
+        self._configure_library_columns(cols)
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
         self._update_head_state()
         try:
