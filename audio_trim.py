@@ -161,7 +161,13 @@ class AudioTrimDialog(tk.Toplevel):
 
     def _set_err(self, text=""):
         try:
-            self.err_lbl.configure(text=text)
+            self.err_lbl.configure(text=text, fg=ERR_C)
+        except Exception:
+            pass
+
+    def _set_ok(self, text=""):
+        try:
+            self.err_lbl.configure(text=text, fg="#4ade80")
         except Exception:
             pass
 
@@ -500,7 +506,9 @@ class AudioTrimDialog(tk.Toplevel):
             self.board._set_status("已保存剪辑「%s」（新增语音包，原文件未改）" % name, "ok")
         except Exception:
             pass
-        self._close()
+        # 保存后保持剪辑窗口打开，继续保留原音频与当前选区，方便连续裁剪多个片段。
+        self._set_ok("已保存为新语音包「%s」；窗口保持打开，可继续调整选区再保存。" % name)
+        self.after(20, self._grab)
 
     def _close(self):
         self._stop()
