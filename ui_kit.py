@@ -29,6 +29,25 @@ _PHOTO_MAX = 140
 _AA_ENABLED = not bool(os.environ.get("SB_DISABLE_AA"))
 
 
+def _mix_hex(c1, c2, t):
+    try:
+        a = str(c1).lstrip("#")
+        b = str(c2).lstrip("#")
+        if len(a) == 3:
+            a = "".join(ch * 2 for ch in a)
+        if len(b) == 3:
+            b = "".join(ch * 2 for ch in b)
+        t = max(0.0, min(1.0, float(t)))
+        vals = []
+        for i in (0, 2, 4):
+            x = int(a[i:i + 2], 16)
+            y = int(b[i:i + 2], 16)
+            vals.append(int(round(x + (y - x) * t)))
+        return "#%02x%02x%02x" % tuple(vals)
+    except Exception:
+        return c1
+
+
 def clear_photo_cache():
     """Drop Tk PhotoImage references while their Tk interpreter is still alive."""
     try:
@@ -328,6 +347,9 @@ class RoundedCard(tk.Canvas):
         self.body.bind("<Configure>", self._on_body)
         self.bind("<Configure>", self._on_canvas)
         self._last_h = 0
+        self._glow_color = None
+        self._glow_phase = 0.0
+        self._glow_items = []
 
     def _desired_h(self):
         return self.body.winfo_reqheight() + 2 * self._inset
@@ -358,6 +380,7 @@ class RoundedCard(tk.Canvas):
     def _redraw(self):
         try:
             self.delete("bg")
+            self.delete("glow")
             w = self.winfo_width() or int(self.cget("width"))
             h = self.winfo_height() or int(self._desired_h())
             if w <= 1:
@@ -371,8 +394,62 @@ class RoundedCard(tk.Canvas):
                 round_rect(self, 1, 1, w - 1, h - 1, self._radius,
                            fill=self._fill, outline=self._border, width=1, tags="bg")
             self.tag_lower("bg")
+            self._draw_glow(w, h)
         except Exception:
             pass
+
+    def _draw_glow(self, w, h):
+        self._glow_items = []
+        if not self._glow_color or w < 8 or h < 8:
+            return
+        try:
+            # 外层：柔和的同色光带；内层：亮色虚线环，靠 dashoffset 循环流动。
+            base = round_rect(
+                self, 1, 1, w - 2, h - 2, max(2, self._radius - 1), fill="",
+                outline=self._glow_color, width=4, tags=("glow", "glowring"))
+            self._glow_items.append((base, 0.0))
+            flow = round_rect(
+                self, 2, 2, w - 3, h - 3, max(2, self._radius - 2), fill="",
+                outline=self._glow_color, width=2, tags=("glow", "glowring"))
+            try:
+                self.itemconfigure(flow, dash=(9, 15), dashoffset=0)
+            except Exception:
+                pass
+            self._glow_items.append((flow, 1.7))
+            self._apply_glow_colors()
+        except Exception:
+            self._glow_items = []
+
+    def _apply_glow_colors(self):
+        if not self._glow_color or not self._glow_items:
+            return
+        for idx, (item, shift) in enumerate(self._glow_items):
+            k = 0.5 + 0.5 * math.sin(self._glow_phase + shift)
+            if idx == 0:
+                color = _mix_hex(self._fill, self._glow_color, 0.45 + 0.35 * k)
+            else:
+                color = _mix_hex(self._glow_color, "#ffffff", 0.18 + 0.42 * k)
+            try:
+                if idx == 1:
+                    # 虚线循环：24px 一个周期，phase 每步 0.34 → 约 2.6 秒一圈。
+                    offset = int((self._glow_phase * 4.2) % 24)
+                    self.itemconfigure(item, outline=color, dashoffset=offset)
+                else:
+                    self.itemconfigure(item, outline=color)
+            except Exception:
+                pass
+
+    def set_glow(self, color=None):
+        """Enable/disable an animated glow ring (color = wheel highlight color)."""
+        self._glow_color = color or None
+        if not self._glow_color:
+            self._glow_items = []
+        self._redraw()
+
+    def set_glow_phase(self, phase):
+        self._glow_phase = float(phase)
+        if self._glow_color and self._glow_items:
+            self._apply_glow_colors()
 
     def set_colors(self, fill=None, border=None):
         if fill is not None:

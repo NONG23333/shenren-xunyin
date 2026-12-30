@@ -61,7 +61,7 @@ from hotkey_utils import (MOD_ORDER, MOD_VK, KEY_VK, normalize_hotkey,
 from raw_mouse import RawMouse, RAWINPUTDEVICE, RAWINPUTHEADER, RAWMOUSE
 from sound_library import SoundLibrary
 from library_filter import filter_sounds
-from fx import WaveBackdrop
+from fx import LiveWave
 try:
     from PIL import ImageTk as _PILImageTk
 except Exception:          # pragma: no cover
@@ -1946,6 +1946,8 @@ class SoundBoardWindow(WheelEditorMixin):
         self._wheel_clip_sid = None
         self._preselected = None
         self._last_clip_sid = None
+        self._glow_job = None
+        self._glow_phase = 0.0
         self._replay_requested = False
         self._clear_preselect_requested = False
         self._media_state = None
@@ -1990,6 +1992,10 @@ class SoundBoardWindow(WheelEditorMixin):
         self._preload_all()
         self._apply_audio_config()
         self._update_vm_hint()
+        try:
+            self._glow_job = self.win.after(120, self._glow_tick)
+        except Exception:
+            self._glow_job = None
         if (getattr(sys, "frozen", False) and not self._vm_pair
                 and not self.lib.state.get("sounds")
                 and not self.lib.state.get("vbc_prompted")):
@@ -2085,7 +2091,9 @@ class SoundBoardWindow(WheelEditorMixin):
         self.tab_library_btn = self._side_nav("library", "music", "语音包库存")
         self.tab_wheel_btn = self._side_nav("wheel", "wheel", "转盘编辑")
 
-        self.side_wave = WaveBackdrop(side, _palette, variant="side", width=208, height=260)
+        self.side_wave = LiveWave(
+            side, _palette, width=208, height=260,
+            active_fn=lambda: bool(getattr(self, "_playing", None)))
         self.side_wave.pack(fill="both", expand=True)
 
         # 使用引导入口（随时可重看）
@@ -2119,9 +2127,6 @@ class SoundBoardWindow(WheelEditorMixin):
         main.pack(side="left", fill="both", expand=True)
         head = tk.Frame(main, bg=BG)
         head.pack(fill="x", padx=28, pady=(22, 0))
-        self.header_wave = WaveBackdrop(head, _palette, variant="header", width=620, height=78,
-                                        rounded=True)
-        self.header_wave.place(x=0, y=0, relx=0.32, relwidth=0.68, relheight=1)
         tbox = tk.Frame(head, bg=BG)
         tbox.pack(side="left")
         self.page_title = tk.Label(tbox, text="语音包库存", bg=BG, fg=TEXT,
@@ -4056,6 +4061,75 @@ class SoundBoardWindow(WheelEditorMixin):
             pass
 
     # ---------- 语音包搜索 / 收藏 / 最近 ----------
+    def _wheel_membership_colors(self):
+        """Return {sound_id: highlight_color} for sounds placed in any wheel."""
+        presets = self.lib.state.get("wheel_presets") or []
+        active = self.lib.state.get("wheel_preset") or ""
+        ordered = sorted(presets, key=lambda p: 0 if p.get("id") == active else 1)
+        try:
+            all_ids = [s.get("id") for s in self.lib.list_files() if s.get("id")]
+        except Exception:
+            all_ids = []
+        colors = {}
+        for preset in ordered:
+            try:
+                # 自动（跟随库存）模式把库存全部排进转盘；手动模式只看实际格位。
+                if preset.get("mode") == "manual":
+                    sids = wheel_model.cell_sids(preset)
+                else:
+                    sids = all_ids
+            except Exception:
+                continue
+            color = preset.get("highlight_color") or ON
+            for sid in sids:
+                if sid and sid not in colors:
+                    colors[sid] = color
+        return colors
+
+    def _apply_tile_glow(self):
+        try:
+            colors = self._wheel_membership_colors()
+        except Exception:
+            colors = {}
+        for sid, tile in list(getattr(self, "_tiles", {}).items()):
+            card = tile.get("card")
+            fn = getattr(card, "set_glow", None)
+            if fn is not None:
+                try:
+                    fn(colors.get(sid))
+                except Exception:
+                    pass
+
+    def _glow_tick(self):
+        self._glow_job = None
+        if getattr(self, "_closing", False):
+            return
+        try:
+            self._glow_phase = (self._glow_phase + 0.34) % (2.0 * math.pi)
+            for tile in list(getattr(self, "_tiles", {}).values()):
+                card = tile.get("card")
+                fn = getattr(card, "set_glow_phase", None)
+                if fn is not None:
+                    try:
+                        if not card.winfo_viewable():
+                            continue
+                        fn(self._glow_phase)
+                    except Exception:
+                        pass
+            for _sid, card in list(getattr(self, "_wheel_lib_cards", []) or []):
+                fn = getattr(card, "set_glow_phase", None)
+                if fn is not None:
+                    try:
+                        if not card.winfo_viewable():
+                            continue
+                        fn(self._glow_phase)
+                    except Exception:
+                        pass
+            if not getattr(self, "_closing", False):
+                self._glow_job = self.win.after(90, self._glow_tick)
+        except Exception:
+            pass
+
     def _library_visible_sounds(self):
         try:
             return filter_sounds(
@@ -4219,6 +4293,7 @@ class SoundBoardWindow(WheelEditorMixin):
         self._grid_cols = cols
         self._configure_library_columns(cols)
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        self._apply_tile_glow()
         self._update_library_count(len(visible), len(sounds))
         self._update_head_state()
         try:
@@ -5047,6 +5122,13 @@ class SoundBoardWindow(WheelEditorMixin):
             if job is not None:
                 self.win.after_cancel(job)
                 self._library_search_job = None
+        except Exception:
+            pass
+        try:
+            job = getattr(self, "_glow_job", None)
+            if job is not None:
+                self.win.after_cancel(job)
+                self._glow_job = None
         except Exception:
             pass
         try:
