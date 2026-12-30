@@ -7,7 +7,7 @@ sectors, sector swapping, auto/manual layout and appearance settings.
 import copy
 import math
 import tkinter as tk
-from tkinter import colorchooser, messagebox, simpledialog
+from tkinter import colorchooser, filedialog, messagebox, simpledialog
 try:
     from tkinter import ttk
 except Exception:
@@ -15,6 +15,7 @@ except Exception:
 
 import wheel_model
 import wheel_render
+import wheel_transfer
 try:
     from ui_kit import ToggleSwitch, RoundedCard, RoundedButton, make_scrollbar
 except Exception:
@@ -128,7 +129,9 @@ class WheelEditorMixin:
                 ("复制", self._duplicate_wheel_preset, "folder"),
                 ("重命名", self._rename_wheel_preset, "edit"),
                 ("删除", self._delete_wheel_preset, "trash"),
-                ("保存", self._save_wheel_presets, "check")):
+                ("保存", self._save_wheel_presets, "check"),
+                ("导出转盘", self._export_wheel_preset, None),
+                ("导入转盘", self._import_wheel_preset, None)):
             self._btn(top, text, cmd, icon=icon, padx=8).pack(side="left", padx=(0, 6))
         self.wheel_active_lbl = tk.Label(top, text="", bg=BG, fg=MUTED,
                                          font=("Microsoft YaHei UI", 8))
@@ -1284,6 +1287,104 @@ class WheelEditorMixin:
         self._wheel_note("预设已保存到配置文件")
         try:
             self._set_status("转盘预设已保存", "ok")
+        except Exception:
+            pass
+
+    def _export_wheel_preset(self):
+        """Export the active wheel (layout + audio) for sharing with another user."""
+        preset = self._we_active()
+        try:
+            wheel_model.ensure_ring_fields(preset)
+            if preset.get("mode") == "manual":
+                has_audio = any(sid for sid in wheel_model.cell_sids(preset))
+            else:
+                has_audio = bool(self.lib.list_files())
+        except Exception:
+            has_audio = False
+        if not has_audio:
+            if not messagebox.askyesno(
+                    "导出空转盘", "这个转盘里还没有放置音频，仍要导出只含布局的转盘包吗？",
+                    parent=self.win):
+                return
+        name = "".join(ch for ch in str(preset.get("name") or "转盘")
+                       if ch not in '\\/:*?"<>|').strip() or "转盘"
+        path = filedialog.asksaveasfilename(
+            parent=self.win, title="导出转盘（连同语音包）",
+            initialfile=name + wheel_transfer.EXT,
+            defaultextension=wheel_transfer.EXT,
+            filetypes=[("神人讯音转盘包", "*" + wheel_transfer.EXT),
+                       ("ZIP 压缩包", "*.zip")])
+        if not path:
+            return
+        try:
+            rep = wheel_transfer.export_wheel(self.lib, preset, path)
+        except Exception as exc:
+            self._wheel_note("导出失败：" + str(exc)[:60])
+            try:
+                messagebox.showerror("导出转盘失败", str(exc), parent=self.win)
+            except Exception:
+                pass
+            return
+        msg = "已导出转盘「%s」和 %d 个语音包" % (rep.get("preset") or name, rep.get("sounds", 0))
+        if rep.get("missing"):
+            msg += "；有 %d 个音频找不到，未包含" % len(rep["missing"])
+        self._wheel_note(msg)
+        try:
+            self._set_status(msg, "ok")
+        except Exception:
+            pass
+        try:
+            messagebox.showinfo(
+                "导出完成",
+                msg + "\n\n文件：" + path +
+                "\n\n导出包会包含音频文件，请只分享你有权传播的内容。",
+                parent=self.win)
+        except Exception:
+            pass
+
+    def _import_wheel_preset(self):
+        """Import a wheel package from another user as a brand-new preset."""
+        path = filedialog.askopenfilename(
+            parent=self.win, title="导入转盘包",
+            filetypes=[("神人讯音转盘包", "*" + wheel_transfer.EXT),
+                       ("ZIP 压缩包", "*.zip"), ("所有文件", "*.*")])
+        if not path:
+            return
+        try:
+            rep = wheel_transfer.import_wheel(
+                self.lib, path, active_size=self._wheel_current_size())
+        except Exception as exc:
+            self._wheel_note("导入失败：" + str(exc)[:60])
+            try:
+                messagebox.showerror("导入转盘失败", str(exc), parent=self.win)
+            except Exception:
+                pass
+            return
+        preset = rep.get("preset") or {}
+        self._wheel_editor_sel = None
+        try:
+            self._refresh_wheel_editor()
+        except Exception:
+            pass
+        try:
+            self._rebuild_grid()
+        except Exception:
+            pass
+        msg = "已导入转盘「%s」和 %d 个语音包" % (
+            preset.get("name", "导入的转盘"), rep.get("imported_sounds", 0))
+        if rep.get("skipped"):
+            msg += "；%d 个音频缺失或无法读取，对应格子留空" % len(rep["skipped"])
+        self._wheel_note(msg)
+        try:
+            self._set_status(msg, "ok")
+        except Exception:
+            pass
+        try:
+            messagebox.showinfo(
+                "导入完成",
+                msg + "\n\n已作为一套新转盘加入，不会覆盖你现有的转盘或语音包。" +
+                "\n请确认你对该转盘包内音频的使用和传播拥有相应权利。",
+                parent=self.win)
         except Exception:
             pass
 
