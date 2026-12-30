@@ -7,7 +7,7 @@
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![release](https://img.shields.io/github/v/release/NONG23333/shenren-xunyin)](https://github.com/NONG23333/shenren-xunyin/releases)
 
-![神人讯音主界面](docs/screenshots/main-window-search.png)
+![神人讯音主界面](docs/screenshots/main-window-wave.png)
 
 ## 这是什么
 
@@ -36,6 +36,7 @@
 - 剪辑窗口加大并可自由调整大小；波形拖动只更新选区，不再整幅重绘；点击起点/终点手柄后可用滚轮微调（0.02 秒/格，Shift 为 0.1 秒/格）。
 - 卡片快捷操作：双击卡片直接改名，右上角垃圾桶直接删除（会先确认）；底部播放栏左侧有独立的停止键，不用再移到上方工具栏。
 - 库存搜索：支持按名称、备注、快捷键或文件名搜索，多个词用空格分隔；可按「全部 / 收藏 / 最近」筛选，卡片右上角星标可收藏。
+- 界面背景：侧边栏和标题右侧使用程序化声波 / 均衡器纹理（按尺寸静态渲染并缓存，无动画定时器）；面板采用深色玻璃质感。Tk 控件无法逐像素透明，因此这是轻量视觉模拟，不是系统级透明窗口。
 
 ### 语音转盘
 
@@ -159,6 +160,7 @@ hotkey_utils.py          快捷键解析、规范化和显示
 raw_mouse.py             后台 Raw Input 鼠标/滚轮监听
 sound_library.py         语音包库存、配置、收藏和最近播放持久化
 library_filter.py        库存搜索、收藏/最近筛选（纯函数）
+fx.py                    程序化声波/均衡器背景（Pillow，静态缓存）
 wheel_editor.py          转盘编辑页（预设、扇区、环切、大小、颜色）
 wheel_model.py           转盘 / 环切 / 分页的数据模型（纯函数）
 wheel_render.py          Pillow 超采样转盘与音源栏渲染

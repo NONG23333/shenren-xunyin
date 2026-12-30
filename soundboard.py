@@ -61,6 +61,7 @@ from hotkey_utils import (MOD_ORDER, MOD_VK, KEY_VK, normalize_hotkey,
 from raw_mouse import RawMouse, RAWINPUTDEVICE, RAWINPUTHEADER, RAWMOUSE
 from sound_library import SoundLibrary
 from library_filter import filter_sounds
+from fx import WaveBackdrop
 try:
     from PIL import ImageTk as _PILImageTk
 except Exception:          # pragma: no cover
@@ -2045,6 +2046,7 @@ class SoundBoardWindow(WheelEditorMixin):
     # ---------- 界面 ----------
     def _build(self):
         st = self.lib.get()
+        _palette = themes.get(st.get("theme", "midnight"))
         apply_window_icon(self.win)
         try:
             job = getattr(self, "_library_search_job", None)
@@ -2083,7 +2085,8 @@ class SoundBoardWindow(WheelEditorMixin):
         self.tab_library_btn = self._side_nav("library", "music", "语音包库存")
         self.tab_wheel_btn = self._side_nav("wheel", "wheel", "转盘编辑")
 
-        tk.Frame(side, bg=CARD).pack(fill="both", expand=True)
+        self.side_wave = WaveBackdrop(side, _palette, variant="side", width=208, height=260)
+        self.side_wave.pack(fill="both", expand=True)
 
         # 使用引导入口（随时可重看）
         if RoundedButton is not None:
@@ -2116,6 +2119,9 @@ class SoundBoardWindow(WheelEditorMixin):
         main.pack(side="left", fill="both", expand=True)
         head = tk.Frame(main, bg=BG)
         head.pack(fill="x", padx=28, pady=(22, 0))
+        self.header_wave = WaveBackdrop(head, _palette, variant="header", width=620, height=78,
+                                        rounded=True)
+        self.header_wave.place(x=0, y=0, relx=0.32, relwidth=0.68, relheight=1)
         tbox = tk.Frame(head, bg=BG)
         tbox.pack(side="left")
         self.page_title = tk.Label(tbox, text="语音包库存", bg=BG, fg=TEXT,
