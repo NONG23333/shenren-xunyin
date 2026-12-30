@@ -311,6 +311,9 @@ class WheelEditorMixin:
                                        font=("Microsoft YaHei UI", 9), anchor="w", justify="left",
                                        wraplength=210)
         self.wheel_slot_lbl.pack(fill="x")
+        self.wheel_preview_btn = self._btn(right, "▶ 试听此格", self._wheel_preview_cell,
+                                           accent=True, icon="play", padx=8)
+        self.wheel_preview_btn.pack(fill="x", pady=(4, 0))
         self._btn(right, "清除此格", self._wheel_clear_slot, icon="close",
                   padx=8).pack(fill="x", pady=(4, 0))
         self.wheel_note_btn = self._btn(right, "备注此格…", self._wheel_edit_note, icon="edit",
@@ -332,6 +335,9 @@ class WheelEditorMixin:
         self._size_preview_hide_job = None
         self._size_preview_hold = False
         self._size_preview_active = False
+        self._wheel_preview_playing = False
+        self._wheel_preview_sid = None
+        self._wheel_preview_job = None
 
     def _we_stepper(self, parent, label, dec_cmd, inc_cmd):
         row = tk.Frame(parent, bg=BG)
@@ -880,6 +886,97 @@ class WheelEditorMixin:
             self.wheel_status_lbl.configure(text=msg)
         except Exception:
             pass
+
+    # ---------- audition (local preview) ----------
+    def _wheel_preview_item(self):
+        idx = self._wheel_editor_sel
+        if idx is None:
+            return None
+        try:
+            items = self._we_items()
+        except Exception:
+            return None
+        if idx < 0 or idx >= len(items):
+            return None
+        return items[idx]
+
+    def _update_wheel_preview_button(self):
+        btn = getattr(self, "wheel_preview_btn", None)
+        if btn is None:
+            return
+        text = "■ 停止试听" if getattr(self, "_wheel_preview_playing", False) else "▶ 试听此格"
+        try:
+            btn.configure(text=text)
+        except Exception:
+            pass
+
+    def _cancel_wheel_preview_job(self):
+        job = getattr(self, "_wheel_preview_job", None)
+        self._wheel_preview_job = None
+        if job is not None:
+            try:
+                self.win.after_cancel(job)
+            except Exception:
+                pass
+
+    def _reset_wheel_preview_ui(self):
+        """Stop the preview timer/indicators (audio itself is stopped by board)."""
+        self._cancel_wheel_preview_job()
+        self._wheel_preview_playing = False
+        self._wheel_preview_sid = None
+        self._update_wheel_preview_button()
+
+    def _wheel_preview_finished(self):
+        self._wheel_preview_job = None
+        self._wheel_preview_playing = False
+        self._wheel_preview_sid = None
+        self._update_wheel_preview_button()
+
+    def _stop_wheel_preview(self, silent=False):
+        self._cancel_wheel_preview_job()
+        if not silent:
+            try:
+                self._stop_preview_sound()
+            except Exception:
+                pass
+        self._wheel_preview_playing = False
+        self._wheel_preview_sid = None
+        self._update_wheel_preview_button()
+
+    def _wheel_preview_cell(self):
+        """Audition the currently selected wheel cell (local preview volume)."""
+        item = self._wheel_preview_item()
+        sid = (item or {}).get("sid") or ""
+        if not sid:
+            self._wheel_note("这个格子是空的：请先选中一个放了语音包的格子")
+            return
+        if getattr(self, "_wheel_preview_playing", False) and self._wheel_preview_sid == sid:
+            self._stop_wheel_preview()
+            self._wheel_note("已停止试听")
+            return
+        self._stop_wheel_preview(silent=True)
+        try:
+            result = self._preview_sound(sid)
+        except Exception as exc:
+            result = False
+        if not result:
+            self._wheel_note("试听失败：请检查输出设备或音频解码")
+            return
+        self._wheel_preview_playing = True
+        self._wheel_preview_sid = sid
+        self._update_wheel_preview_button()
+        label = item.get("label") or item.get("name") or "语音"
+        self._wheel_note("正在试听「%s」；再点一次停止" % label)
+        try:
+            dur = float(result)
+        except Exception:
+            dur = 0.0
+        if dur > 0:
+            try:
+                self._wheel_preview_job = self.win.after(
+                    int(dur * 1000) + 150, self._wheel_preview_finished)
+            except Exception:
+                self._wheel_preview_job = None
 
     # ---------- editing operations ----------
     def _wheel_ensure_manual(self):

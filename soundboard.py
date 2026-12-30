@@ -2814,7 +2814,9 @@ class SoundBoardWindow(WheelEditorMixin):
         "手动排布": "手动把语音包拖进格子；拖动格子可交换位置。",
         "按库存顺序自动填充": "把库存语音包按顺序填入当前手动转盘。",
         "清空本盘": "清空当前转盘里的语音包；扇区数、环切和颜色保留。",
-        "当前选中": "显示当前选中的格子；可以清除此格或为它写备注。",
+        "当前选中": "显示当前选中的格子；可以试听此格、清除此格或为它写备注。",
+        "试听此格": "试听当前选中的格子；只走本地试听音量，不发送给队友。再次点击停止。",
+        "停止试听": "停止当前试听。",
         "清除此格": "清除当前选中格子里的语音包。",
         "备注此格…": "给当前格子的语音包写备注；转盘上会优先显示备注。",
         "备注此格...": "给当前格子的语音包写备注；转盘上会优先显示备注。",
@@ -4589,10 +4591,10 @@ class SoundBoardWindow(WheelEditorMixin):
         """Local-only preview (编辑/裁剪试听), using preview_volume."""
         if sd is None or np is None:
             self._set_status("缺少音频输出库，无法试听", "warn")
-            return
+            return False
         snd = self.lib.get_sound(sid)
         if not snd:
-            return
+            return False
         try:
             pcm = self._pcm_for(snd)
             own = float(snd.get("gain", 1.0)) if gain_override is None else float(gain_override)
@@ -4605,8 +4607,10 @@ class SoundBoardWindow(WheelEditorMixin):
             data = pcm.astype(np.float32) * (gain / 32768.0)
             sd.play(data, samplerate=RATE, device=device)
             self._set_status("试听：%s（试听音量 %d%%）" % (snd.get("name", ""), round(self._preview_volume * 100)), "info")
+            return len(pcm) / float(RATE)
         except Exception as exc:
             self._set_status("试听失败：" + str(exc)[:60], "warn")
+            return False
 
     def _stop_preview_sound(self):
         if sd is not None:
@@ -4639,6 +4643,16 @@ class SoundBoardWindow(WheelEditorMixin):
 
     def _stop_play(self):
         self.player.stop(fade_ms=self._stop_fade_ms())
+        # 同时停掉编辑/转盘试听（本机试听走 sd.play，不经过 AudioPlayer）。
+        try:
+            self._stop_preview_sound()
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "_reset_wheel_preview_ui"):
+                self._reset_wheel_preview_ui()
+        except Exception:
+            pass
         self._preselected = None
         self._update_pre_label()
         self._set_status("已停止", "info")
@@ -4825,6 +4839,10 @@ class SoundBoardWindow(WheelEditorMixin):
             self.player.stop(fade_ms=self._stop_fade_ms())
         except TypeError:
             self.player.stop()
+        try:
+            self._stop_preview_sound()
+        except Exception:
+            pass
         self._clear_preselect_requested = True
         self._msg_q.put(("已停止", "info"))
 
