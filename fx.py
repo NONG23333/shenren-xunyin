@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
-"""Low-cost procedural sound-wave visuals for the Tkinter UI.
+"""Low-cost sound-wave visuals for the Tkinter UI.
 
-The sidebar uses a small animated waveform (3 lines, ~12 fps, only canvas
-coords/colors are updated).  Backgrounds are generated once per resize and
-cached; no heavy image is redrawn per frame.  Standard Tk widgets do not
-support true per-pixel frosted transparency, so the glass look is simulated
-with dark gradients, soft glows and fine highlights.
+The sidebar waveform is driven by the playing clip's real amplitude envelope
+(a small list of 0..1 peaks, sampled around the playhead), so its shape
+follows the audio instead of a fixed sine.  Only a few dozen canvas
+rectangles are updated per tick; backgrounds are generated once per resize
+and cached.  Standard Tk widgets do not support true per-pixel frosted
+transparency, so the glass look is simulated with dark gradients, soft glows
+and fine highlights.
 """
 import math
 import tkinter as tk
@@ -86,29 +88,33 @@ def make_glass_bg(w, h, palette):
 
 
 class LiveWave(tk.Canvas):
-    """Animated procedural waveform strip (moving sine lines, flowing colors).
+    """Audio-reactive mini waveform for the sidebar.
 
-    ``active_fn`` can drive a stronger/faster wave while audio is playing.
-    Only a handful of canvas line items are updated per tick; no per-frame
-    image rendering or Pillow work is done.
+    ``wave_fn`` returns ``(envelope, progress)``: envelope is a list of 0..1
+    peak values for the clip being played and progress is 0..1 (or None).
+    With no source playing, a gentle ambient pattern is drawn.  Only the
+    rectangle coordinates and fills are updated per tick; the background
+    image is rebuilt only on resize.
     """
 
     def __init__(self, parent, palette, width=208, height=300, active_fn=None,
-                 interval=80, **kw):
+                 wave_fn=None, interval=85, bars=34, **kw):
         super().__init__(parent, width=int(width), height=int(height),
                          bg=palette.get("bg", "#0b0d12"), highlightthickness=0, bd=0,
                          takefocus=0, **kw)
         self._palette = dict(palette or {})
         self._active_fn = active_fn
+        self._wave_fn = wave_fn
         self._interval = max(40, int(interval))
         self._cw = int(width)
         self._ch = int(height)
+        self._bars_n = max(8, int(bars))
         self._t = 0.0
         self._phase = 0.0
         self._job = None
         self._resize_job = None
         self._photo = None
-        self._items = []
+        self._bars = []
         self._bg_item = None
         self._palette_rgb = (
             _rgb(self._palette.get("on"), (124, 92, 255)),
@@ -125,7 +131,7 @@ class LiveWave(tk.Canvas):
         except Exception:
             return
         self._render_bg()
-        self._build_lines()
+        self._build_bars()
         self._tick()
 
     def _render_bg(self):
@@ -151,17 +157,32 @@ class LiveWave(tk.Canvas):
         except Exception:
             pass
 
-    def _build_lines(self):
+    def _build_bars(self):
         try:
             self.delete("wave")
         except Exception:
             return
-        self._items = []
-        for idx in range(3):
-            item = self.create_line(
-                0, 0, 1, 1, fill="#ffffff", width=(2 if idx == 1 else 1),
-                smooth=False, tags=("wave", "wave%d" % idx))
-            self._items.append(item)
+        self._bars = []
+        w, h = max(20, self._cw), max(20, self._ch)
+        cy = h * 0.52
+        axis_col = _rgb(self._palette.get("line"), (46, 70, 96))
+        try:
+            self.create_line(12, cy, w - 12, cy, fill="#%02x%02x%02x" % axis_col,
+                             width=1, tags=("wave", "waveaxis"))
+        except Exception:
+            pass
+        pad = 14.0
+        slot = max(2.0, (w - 2.0 * pad) / float(self._bars_n))
+        bw = max(2.0, slot * 0.52)
+        for i in range(self._bars_n):
+            x0 = pad + i * slot + (slot - bw) / 2.0
+            try:
+                item = self.create_rectangle(
+                    x0, cy - 1, x0 + bw, cy + 1, fill="#ffffff", outline="",
+                    tags=("wave", "wavebar"))
+            except Exception:
+                continue
+            self._bars.append(item)
 
     def _on_configure(self, event):
         if event.width < 20 or event.height < 20:
@@ -182,8 +203,8 @@ class LiveWave(tk.Canvas):
         except Exception:
             return
         self._render_bg()
-        self._build_lines()
-        self._update_lines()
+        self._build_bars()
+        self._update_wave()
 
     def _active(self):
         try:
@@ -191,29 +212,66 @@ class LiveWave(tk.Canvas):
         except Exception:
             return False
 
-    def _update_lines(self):
-        if not self._items:
+    def _wave_data(self):
+        try:
+            if self._wave_fn is not None:
+                env, prog = self._wave_fn()
+                return env or [], prog
+        except Exception:
+            pass
+        return [], None
+
+    def _update_wave(self):
+        if not self._bars:
             return
         W, H = max(20, self._cw), max(20, self._ch)
-        active = self._active()
-        amp_factor = 1.0 if active else 0.55
-        speed = 1.0 if active else 0.55
-        c1, c2 = self._palette_rgb
-        for idx, item in enumerate(self._items):
-            base_y = H * (0.34 + idx * 0.14)
-            amp = max(3.0, H * (0.035 + 0.014 * idx)) * amp_factor
-            pts = []
+        cy = H * 0.52
+        max_half = max(36.0, min(H * 0.30, 180.0))
+        env, prog = self._wave_data()
+        use_env = bool(env) and prog is not None
+        active = use_env
+        if not active:
             try:
-                for x in range(-8, W + 10, 7):
-                    t = x / float(W)
-                    y = (base_y
-                         + math.sin(t * (2.4 + idx * 0.55) * 2.0 * math.pi
-                                    + self._phase * speed * (0.8 + idx * 0.18)
-                                    + idx * 1.1) * amp)
-                    pts.extend((x, y))
-                self.coords(item, *pts)
-                k = 0.5 + 0.5 * math.sin(self._phase * 0.75 + idx * 1.35)
-                col = _mix(c1, c2, 0.18 + 0.55 * k)
+                active = bool(self._active_fn and self._active_fn())
+            except Exception:
+                active = False
+        c1, c2 = self._palette_rgb
+        n = len(self._bars)
+        pad = 14.0
+        slot = max(2.0, (W - 2.0 * pad) / float(n))
+        bw = max(2.0, slot * 0.52)
+        if use_env:
+            m = len(env)
+            pos = max(0.0, min(1.0, float(prog))) * (m - 1)
+            step = max(0.5, m / float(n * 6))
+            half = step * (n - 1) / 2.0
+        for i, item in enumerate(self._bars):
+            x0 = pad + i * slot + (slot - bw) / 2.0
+            try:
+                if use_env:
+                    src = pos - half + i * step
+                    if src < 0 or src > m - 1:
+                        v = 0.0
+                    else:
+                        idx = int(src)
+                        frac = src - idx
+                        if idx + 1 < m:
+                            v = env[idx] * (1.0 - frac) + env[idx + 1] * frac
+                        else:
+                            v = env[idx]
+                    half_h = max(1.0, float(v) * max_half)
+                else:
+                    base = 0.5 + 0.5 * math.sin(i * 0.42 + self._phase * 1.15)
+                    ripple = 0.5 + 0.5 * math.sin(i * 0.19 - self._phase * 0.83 + 1.4)
+                    amp = (0.06 + 0.24 * base * ripple) * (1.5 if active else 1.0)
+                    half_h = max(1.0, amp * max_half)
+                self.coords(item, x0, cy - half_h, x0 + bw, cy + half_h)
+                k = 0.5 + 0.5 * math.sin(self._phase * 1.0 - i * 0.30)
+                t = (0.12 + 0.78 * k) if use_env else (0.06 + 0.46 * k)
+                col = _mix(c1, c2, max(0.0, min(1.0, t)))
+                if use_env and abs(i - (n - 1) / 2.0) < 1.3:
+                    # 播放位置（中线附近）更亮，作为移动的“播放头”提示
+                    col = _mix(col, (255, 255, 255), 0.36)
                 self.itemconfigure(item, fill="#%02x%02x%02x" % col)
             except Exception:
                 pass
@@ -229,7 +287,7 @@ class LiveWave(tk.Canvas):
             self._phase = (self._phase + 0.16) % (2.0 * math.pi)
             self._t += 1
             if self.winfo_viewable():
-                self._update_lines()
+                self._update_wave()
             self._job = self.after(self._interval, self._tick)
         except Exception:
             pass

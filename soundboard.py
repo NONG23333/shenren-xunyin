@@ -1948,6 +1948,10 @@ class SoundBoardWindow(WheelEditorMixin):
         self._last_clip_sid = None
         self._glow_job = None
         self._glow_phase = 0.0
+        self._wave_env_cache = {}
+        self._preview_sid = None
+        self._preview_t0 = 0.0
+        self._preview_dur = 0.0
         self._replay_requested = False
         self._clear_preselect_requested = False
         self._media_state = None
@@ -2093,7 +2097,8 @@ class SoundBoardWindow(WheelEditorMixin):
 
         self.side_wave = LiveWave(
             side, _palette, width=208, height=260,
-            active_fn=lambda: bool(getattr(self, "_playing", None)))
+            active_fn=lambda: bool(getattr(self, "_playing", None)),
+            wave_fn=self._wave_state)
         self.side_wave.pack(fill="both", expand=True)
 
         # 使用引导入口（随时可重看）
@@ -2908,11 +2913,47 @@ class SoundBoardWindow(WheelEditorMixin):
             for idx, (_sid, tile) in enumerate(getattr(self, "_tiles", {}).items()):
                 r, c = divmod(idx, int(cols))
                 tile["card"].grid_configure(row=r, column=c)
-            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+            self._sync_library_scrollregion(getattr(self, "_last_canvas_width", None))
         except Exception:
             pass
 
+    def _sync_library_scrollregion(self, width=None):
+        """Shrink/grow the inner window together with the grid layout.
+
+        Tk keeps a Canvas window item's height at the value it had when the
+        layout last changed; after switching columns (e.g. 3 -> 6 on
+        maximize) the old, taller height stayed in the scrollregion, so the
+        scrollbar could sit at the bottom over an empty area and the cards
+        looked missing.  Re-apply the requested inner height explicitly.
+        """
+        if getattr(self, "_library_sync_busy", False):
+            return
+        self._library_sync_busy = True
+        try:
+            try:
+                self.inner.update_idletasks()
+            except Exception:
+                pass
+            cw = int(width or 0)
+            if cw < 20:
+                try:
+                    cw = int(self.canvas.winfo_width())
+                except Exception:
+                    cw = 0
+            ih = max(1, int(self.inner.winfo_reqheight()))
+            opts = {"height": ih}
+            if cw >= 20:
+                opts["width"] = cw
+            self.canvas.itemconfigure(self._inner_win, **opts)
+            sw = cw if cw >= 20 else int(self.inner.winfo_reqwidth())
+            self.canvas.configure(scrollregion=(0, 0, max(1, sw), ih))
+        except Exception:
+            pass
+        finally:
+            self._library_sync_busy = False
+
     def _on_library_canvas_configure(self, event):
+        self._last_canvas_width = event.width
         try:
             self.canvas.itemconfigure(self._inner_win, width=event.width)
         except Exception:
@@ -2920,6 +2961,8 @@ class SoundBoardWindow(WheelEditorMixin):
         cols = self._library_cols_for_width(event.width)
         if cols != getattr(self, "_grid_cols", None):
             self._layout_library_tiles(cols)
+        else:
+            self._sync_library_scrollregion(event.width)
 
     # ---------- 输出设备 ----------
     def _refresh_devices(self, initial=False):
@@ -4061,6 +4104,90 @@ class SoundBoardWindow(WheelEditorMixin):
             pass
 
     # ---------- 语音包搜索 / 收藏 / 最近 ----------
+    def _wave_envelope(self, sid, points=480):
+        """Lazily sample a 0..1 peak envelope for a clip (cached per sound)."""
+        cache = getattr(self, "_wave_env_cache", None)
+        if cache is None:
+            cache = self._wave_env_cache = {}
+        env = cache.get(sid)
+        if env is not None:
+            return env
+        pcm = None
+        try:
+            with self._pcm_lock:
+                pcm = self._pcm.get(sid)
+        except Exception:
+            try:
+                pcm = self._pcm.get(sid)
+            except Exception:
+                pcm = None
+        vals = []
+        try:
+            n = len(pcm) if pcm is not None else 0
+            if n > 0:
+                try:
+                    mono = pcm[:, 0] if getattr(pcm, "ndim", 1) > 1 else pcm
+                except Exception:
+                    mono = pcm
+                step = max(1, n // int(points))
+                for i in range(0, n, step):
+                    seg = mono[i:i + step]
+                    try:
+                        pk = abs(seg)
+                        pk = pk.max() if hasattr(pk, "max") else max(pk)
+                        peak = float(pk) / 32768.0
+                    except Exception:
+                        try:
+                            peak = max(abs(int(x)) for x in seg) / 32768.0
+                        except Exception:
+                            peak = 0.0
+                    vals.append(peak)
+                    if len(vals) >= points:
+                        break
+        except Exception:
+            vals = []
+        if vals:
+            mx = max(vals)
+            if mx > 1e-5:
+                env = [min(1.0, (v / mx) ** 0.55) for v in vals]
+            else:
+                env = [0.0] * len(vals)
+        else:
+            env = []
+        if len(cache) > 32:
+            cache.clear()
+        cache[sid] = env
+        return env
+
+    def _wave_state(self):
+        """(envelope, progress) for the sidebar waveform; idle returns (None, None)."""
+        try:
+            sid = getattr(self, "_playing", None)
+            if sid:
+                env = self._wave_envelope(sid)
+                if env:
+                    total = 0
+                    frames = 0
+                    try:
+                        frames, total = self.player.progress()
+                    except Exception:
+                        total = 0
+                    prog = (float(frames) / float(total)) if total else 0.0
+                    return env, max(0.0, min(1.0, prog))
+            psid = getattr(self, "_preview_sid", None)
+            dur = float(getattr(self, "_preview_dur", 0.0) or 0.0)
+            if psid and dur > 0.0:
+                elapsed = time.time() - float(getattr(self, "_preview_t0", 0.0) or 0.0)
+                if 0.0 <= elapsed <= dur + 0.25:
+                    env = self._wave_envelope(psid)
+                    if env:
+                        return env, max(0.0, min(1.0, elapsed / dur))
+                else:
+                    self._preview_sid = None
+        except Exception:
+            pass
+        return None, None
+
     def _wheel_membership_colors(self):
         """Return {sound_id: highlight_color} for sounds placed in any wheel."""
         presets = self.lib.state.get("wheel_presets") or []
@@ -4292,7 +4419,7 @@ class SoundBoardWindow(WheelEditorMixin):
                 self._make_tile(r, c, snd)
         self._grid_cols = cols
         self._configure_library_columns(cols)
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        self._sync_library_scrollregion(getattr(self, "_last_canvas_width", None))
         self._apply_tile_glow()
         self._update_library_count(len(visible), len(sounds))
         self._update_head_state()
@@ -4443,6 +4570,10 @@ class SoundBoardWindow(WheelEditorMixin):
             if err is None and pcm is not None:
                 self._pcm[sid] = pcm
                 self._decode_errors.pop(sid, None)
+                try:
+                    self._wave_env_cache.pop(sid, None)
+                except Exception:
+                    pass
             elif err:
                 self._decode_errors[sid] = err
         self._ui_q.put(("decode", sid, err))
@@ -4479,6 +4610,10 @@ class SoundBoardWindow(WheelEditorMixin):
             raise RuntimeError(str(exc))
         with self._pcm_lock:
             self._pcm[sid] = pcm
+        try:
+            self._wave_env_cache.pop(sid, None)
+        except Exception:
+            pass
         return pcm
 
     def _preview_sound(self, sid, gain_override=None):
@@ -4500,6 +4635,12 @@ class SoundBoardWindow(WheelEditorMixin):
                 pass
             data = pcm.astype(np.float32) * (gain / 32768.0)
             sd.play(data, samplerate=RATE, device=device)
+            try:
+                self._preview_sid = sid
+                self._preview_t0 = time.time()
+                self._preview_dur = float(len(pcm)) / float(RATE)
+            except Exception:
+                pass
             self._set_status("试听：%s（试听音量 %d%%）" % (snd.get("name", ""), round(self._preview_volume * 100)), "info")
             return len(pcm) / float(RATE)
         except Exception as exc:
@@ -4507,6 +4648,7 @@ class SoundBoardWindow(WheelEditorMixin):
             return False
 
     def _stop_preview_sound(self):
+        self._preview_sid = None
         if sd is not None:
             try:
                 sd.stop()
@@ -4893,6 +5035,10 @@ class SoundBoardWindow(WheelEditorMixin):
             self._pcm.pop(sid, None)
             self._futures.pop(sid, None)
             self._decode_errors.pop(sid, None)
+            try:
+                self._wave_env_cache.pop(sid, None)
+            except Exception:
+                pass
         if self._playing == sid:
             self.player.stop()
         self._rebuild_grid()
