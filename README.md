@@ -7,7 +7,7 @@
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![release](https://img.shields.io/github/v/release/NONG23333/shenren-xunyin)](https://github.com/NONG23333/shenren-xunyin/releases)
 
-![神人讯音主界面](docs/screenshots/main-window.png)
+![神人讯音主界面](docs/screenshots/main-window-clean.png)
 
 ## 这是什么
 
