@@ -54,14 +54,18 @@ import themes
 import wheel_model
 import wheel_render
 from wheel_editor import WheelEditorMixin
+from app_constants import (RATE, CHANNELS, BLOCK, AUDIO_EXT, MAX_FILES_PER_IMPORT,
+                           DEFAULT_STOP_HOTKEY, RAW_MOUSE_TOKENS, RAW_PULSE_TTL)
+from hotkey_utils import (MOD_ORDER, MOD_VK, KEY_VK, normalize_hotkey,
+                          parse_hotkey, pretty_hotkey, keysym_to_key)
+from raw_mouse import RawMouse, RAWINPUTDEVICE, RAWINPUTHEADER, RAWMOUSE
+from sound_library import SoundLibrary
+from library_filter import filter_sounds
 try:
     from PIL import ImageTk as _PILImageTk
 except Exception:          # pragma: no cover
     _PILImageTk = None
 
-RATE = 48000
-CHANNELS = 2
-BLOCK = 1024
 # Tk objects must not be finalized by cyclic GC in background threads
 # (HotkeyWatcher / decode workers). Keep automatic GC off and collect manually
 # in the Tk main thread at safe points (e.g. when a new root is created).
@@ -69,10 +73,6 @@ try:
     gc.disable()
 except Exception:
     pass
-AUDIO_EXT = (".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".wma", ".opus")
-MAX_FILES_PER_IMPORT = 200
-DEFAULT_STOP_HOTKEY = "ctrl+alt+s"
-
 try:
     import numpy as np
 except Exception:          # pragma: no cover
@@ -103,10 +103,6 @@ SOURCE_SKIP = {
 }
 WHEEL_SIZE = 520
 
-# 鼠标类快捷键：走 Raw Input（GetAsyncKeyState 对侧键不可靠）；滚轮是脉冲事件
-RAW_MOUSE_TOKENS = {"mouse3", "mouse4", "mouse5",
-                    "wheelup", "wheeldown", "wheelleft", "wheelright"}
-RAW_PULSE_TTL = 0.12
 _RAW_MOUSE = None
 
 # ────────────────────────── 配色（与主面板一致） ──────────────────────────
@@ -236,122 +232,6 @@ except Exception:          # 兼容旧部署：没有 ui_kit 时退回原生控�
     apply_scrollbar_style = None
     ToolTipManager = None
     ScrollHub = None
-
-
-# ────────────────────────── 快捷键解析 ──────────────────────────
-MOD_ORDER = ("ctrl", "shift", "alt")
-MOD_VK = {
-    "ctrl": (0x11, 0xA2, 0xA3),
-    "shift": (0x10, 0xA0, 0xA1),
-    "alt": (0x12, 0xA4, 0xA5),
-}
-KEY_VK = {}
-for _c in "abcdefghijklmnopqrstuvwxyz":
-    KEY_VK[_c] = ord(_c.upper())
-for _c in "0123456789":
-    KEY_VK[_c] = ord(_c)
-for _i in range(1, 13):
-    KEY_VK["f%d" % _i] = 0x6F + _i
-KEY_VK.update({
-    "space": 0x20, "tab": 0x09, "insert": 0x2D, "delete": 0x2E,
-    "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
-    "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "pause": 0x13,
-    "num0": 0x60, "num1": 0x61, "num2": 0x62, "num3": 0x63, "num4": 0x64,
-    "num5": 0x65, "num6": 0x66, "num7": 0x67, "num8": 0x68, "num9": 0x69,
-    "num*": 0x6A, "num+": 0x6B, "num-": 0x6D, "num.": 0x6E, "num/": 0x6F,
-})
-_MOD_KEYSYM = {
-    "Control_L": "ctrl", "Control_R": "ctrl", "Shift_L": "shift", "Shift_R": "shift",
-    "Alt_L": "alt", "Alt_R": "alt",
-}
-_SPECIAL_KEYSYM = {
-    "space": "space", "Tab": "tab", "Insert": "insert", "Delete": "delete",
-    "Home": "home", "End": "end", "Prior": "pageup", "Next": "pagedown",
-    "Up": "up", "Down": "down", "Left": "left", "Right": "right", "Pause": "pause",
-}
-_KP_SYMS = {
-    "KP_0": "num0", "KP_1": "num1", "KP_2": "num2", "KP_3": "num3", "KP_4": "num4",
-    "KP_5": "num5", "KP_6": "num6", "KP_7": "num7", "KP_8": "num8", "KP_9": "num9",
-    "KP_Insert": "num0", "KP_End": "num1", "KP_Down": "num2", "KP_Next": "num3",
-    "KP_Left": "num4", "KP_Begin": "num5", "KP_Right": "num6", "KP_Home": "num7",
-    "KP_Up": "num8", "KP_Prior": "num9", "KP_Delete": "num.", "KP_Add": "num+",
-    "KP_Subtract": "num-", "KP_Multiply": "num*", "KP_Divide": "num/",
-}
-
-
-def normalize_hotkey(parts):
-    """['ctrl','alt','1'] 或 'ctrl+alt+1' -> 规范字符串，失败返回 ''。"""
-    if isinstance(parts, str):
-        parts = parts.split("+")
-    mods = []
-    key = None
-    for raw in parts:
-        p = (raw or "").strip().lower()
-        if not p:
-            continue
-        if p in MOD_ORDER:
-            if p not in mods:
-                mods.append(p)
-        else:
-            if key is not None:
-                return ""
-            key = p
-    if not key or (key not in KEY_VK and key not in RAW_MOUSE_TOKENS):
-        return ""
-    mods.sort(key=lambda m: MOD_ORDER.index(m))
-    return "+".join(mods + [key])
-
-
-def parse_hotkey(combo):
-    """返回 (mods_tuple, code) 或 None。code：键盘为 VK 整数，鼠标/滚轮为字符串 token。"""
-    norm = normalize_hotkey(combo or "")
-    if not norm:
-        return None
-    parts = norm.split("+")
-    key = parts[-1]
-    if key in RAW_MOUSE_TOKENS:
-        return tuple(parts[:-1]), key
-    return tuple(parts[:-1]), KEY_VK[key]
-
-
-def pretty_hotkey(combo):
-    norm = normalize_hotkey(combo or "")
-    if not norm:
-        return "未设键"
-    out = []
-    for p in norm.split("+"):
-        if p in MOD_ORDER:
-            out.append({"ctrl": "Ctrl", "shift": "Shift", "alt": "Alt"}[p])
-        else:
-            up = p.upper()
-            if p in ("mouse3", "mouse4", "mouse5"):
-                out.append({"mouse3": "Mouse3", "mouse4": "Mouse4", "mouse5": "Mouse5"}[p])
-            elif p in ("wheelup", "wheeldown", "wheelleft", "wheelright"):
-                out.append({"wheelup": "滚轮上", "wheeldown": "滚轮下",
-                            "wheelleft": "滚轮左", "wheelright": "滚轮右"}[p])
-            elif up.startswith("NUM"):
-                out.append("Num " + p[3:])
-            elif up.startswith("F") and up[1:].isdigit():
-                out.append(up)
-            elif len(p) == 1:
-                out.append(up)
-            else:
-                out.append(p.capitalize())
-    return "+".join(out)
-
-
-def keysym_to_key(ks):
-    if ks in _SPECIAL_KEYSYM:
-        return _SPECIAL_KEYSYM[ks]
-    if ks in _KP_SYMS:
-        return _KP_SYMS[ks]
-    if len(ks) == 1 and ks.lower() in KEY_VK:
-        return ks.lower()
-    if ks in ("Escape",):
-        return None
-    if ks.startswith("F") and ks[1:].isdigit() and 1 <= int(ks[1:]) <= 12:
-        return ks.lower()
-    return None
 
 
 class HotkeyWatcher(threading.Thread):
@@ -807,24 +687,6 @@ def _pick_device(devs, *needles, exclude=()):
     return None, None
 
 
-class RAWINPUTDEVICE(ctypes.Structure):
-    _fields_ = [("usUsagePage", ctypes.c_ushort), ("usUsage", ctypes.c_ushort),
-                ("dwFlags", ctypes.c_ulong), ("hwndTarget", ctypes.c_void_p)]
-
-
-class RAWINPUTHEADER(ctypes.Structure):
-    _fields_ = [("dwType", ctypes.c_ulong), ("dwSize", ctypes.c_ulong),
-                ("hDevice", ctypes.c_void_p), ("wParam", ctypes.c_size_t)]
-
-
-class RAWMOUSE(ctypes.Structure):
-    # usFlags(2) + padding(2) + usButtonFlags(2) + usButtonData(2) + ...
-    _fields_ = [("usFlags", ctypes.c_ushort), ("_pad", ctypes.c_ushort),
-                ("usButtonFlags", ctypes.c_ushort), ("usButtonData", ctypes.c_ushort),
-                ("ulRawButtons", ctypes.c_ulong), ("lLastX", ctypes.c_long),
-                ("lLastY", ctypes.c_long), ("ulExtraInformation", ctypes.c_ulong)]
-
-
 def _set_raw_mouse(rm):
     global _RAW_MOUSE
     _RAW_MOUSE = rm
@@ -833,156 +695,6 @@ def _set_raw_mouse(rm):
 def _raw_down(token):
     rm = _RAW_MOUSE
     return bool(rm is not None and rm.down(token))
-
-
-class RawMouse:
-    """用 RegisterRawInputDevices(RIDEV_INPUTSINK) 在后台收鼠标侧键/中键/滚轮（不抢焦点）。"""
-
-    def __init__(self, master):
-        self._lock = threading.Lock()
-        self._pressed = set()
-        self._pulses = {}
-        self._dx = 0
-        self._dy = 0
-        self.win = None
-        self._hwnd = None
-        self._old_proc = None
-        self._proc = None
-        self.ok = False
-        try:
-            self.win = tk.Toplevel(master)
-            self.win.withdraw()
-            self.win.update_idletasks()
-            u = ctypes.WinDLL("user32", use_last_error=True)
-            u.GetParent.restype = ctypes.c_void_p
-            u.GetParent.argtypes = [ctypes.c_void_p]
-            hwnd = u.GetParent(self.win.winfo_id()) or self.win.winfo_id()
-            self._hwnd = hwnd
-            self._u = u
-            WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint,
-                                         ctypes.c_size_t, ctypes.c_ssize_t)
-            self._wndproc_ref = WNDPROC(self._wndproc)
-            u.SetWindowLongPtrW.restype = ctypes.c_ssize_t
-            u.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
-            u.CallWindowProcW.restype = ctypes.c_ssize_t
-            u.CallWindowProcW.argtypes = [ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint,
-                                          ctypes.c_size_t, ctypes.c_ssize_t]
-            new_ptr = ctypes.cast(self._wndproc_ref, ctypes.c_void_p).value
-            self._old_proc = u.SetWindowLongPtrW(hwnd, -4, new_ptr)   # GWLP_WNDPROC
-            u.RegisterRawInputDevices.argtypes = [ctypes.POINTER(RAWINPUTDEVICE), ctypes.c_uint, ctypes.c_uint]
-            u.RegisterRawInputDevices.restype = ctypes.c_bool
-            dev = RAWINPUTDEVICE(0x01, 0x02, 0x00000100, hwnd)        # mouse, RIDEV_INPUTSINK
-            self.ok = bool(u.RegisterRawInputDevices(ctypes.byref(dev), 1, ctypes.sizeof(dev)))
-            if not self.ok:
-                _log("RegisterRawInputDevices 失败 err=%s" % ctypes.get_last_error())
-        except Exception:
-            _log("RawMouse 初始化失败: " + traceback.format_exc())
-            self.ok = False
-
-    def _wndproc(self, hwnd, msg, wparam, lparam):
-        try:
-            if msg == 0x00FF:          # WM_INPUT
-                self._on_raw(lparam)
-        except Exception:
-            pass
-        try:
-            if self._old_proc:
-                return self._u.CallWindowProcW(self._old_proc, hwnd, msg, wparam, lparam)
-        except Exception:
-            pass
-        return 0
-
-    def _on_raw(self, lparam):
-        u = self._u
-        u.GetRawInputData.restype = ctypes.c_uint
-        u.GetRawInputData.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p,
-                                      ctypes.POINTER(ctypes.c_uint), ctypes.c_uint]
-        size = ctypes.c_uint(0)
-        hdr_size = ctypes.sizeof(RAWINPUTHEADER)
-        n = u.GetRawInputData(ctypes.c_void_p(lparam), 0x10000003, None,
-                              ctypes.byref(size), hdr_size)
-        if n == 0xFFFFFFFF or size.value < hdr_size:
-            return
-        buf = ctypes.create_string_buffer(size.value)
-        got = u.GetRawInputData(ctypes.c_void_p(lparam), 0x10000003, buf,
-                                ctypes.byref(size), hdr_size)
-        if got != size.value:
-            return
-        raw = buf.raw
-        hdr = RAWINPUTHEADER.from_buffer_copy(raw[:hdr_size])
-        if hdr.dwType != 0:            # RIM_TYPEMOUSE
-            return
-        ms_size = ctypes.sizeof(RAWMOUSE)
-        if len(raw) < hdr_size + ms_size:
-            return
-        ms = RAWMOUSE.from_buffer_copy(raw[hdr_size:hdr_size + ms_size])
-        flags = ms.usButtonFlags
-        now = time.time()
-        with self._lock:
-            # 相对鼠标位移（全屏 FPS 里系统光标被锁定，只有 Raw Input 还能拿到）
-            if (not (ms.usFlags & 0x01)) and (ms.lLastX or ms.lLastY):
-                self._dx += int(ms.lLastX)
-                self._dy += int(ms.lLastY)
-            if flags & 0x0010:
-                self._pressed.add("mouse3")
-            if flags & 0x0020:
-                self._pressed.discard("mouse3")
-            if flags & 0x0040:
-                self._pressed.add("mouse4")
-            if flags & 0x0080:
-                self._pressed.discard("mouse4")
-            if flags & 0x0100:
-                self._pressed.add("mouse5")
-            if flags & 0x0200:
-                self._pressed.discard("mouse5")
-            if flags & 0x0400:         # RI_MOUSE_WHEEL
-                d = ctypes.c_short(ms.usButtonData).value
-                if d:
-                    self._pulses["wheelup" if d > 0 else "wheeldown"] = now
-            if flags & 0x0800:         # RI_MOUSE_HWHEEL
-                d = ctypes.c_short(ms.usButtonData).value
-                if d:
-                    self._pulses["wheelright" if d > 0 else "wheelleft"] = now
-
-    def down(self, token):
-        now = time.time()
-        with self._lock:
-            if token in self._pressed:
-                return True
-            t = self._pulses.get(token, 0.0)
-            return bool(t and now - t <= RAW_PULSE_TTL)
-
-    def current_tokens(self):
-        now = time.time()
-        out = set()
-        with self._lock:
-            out |= self._pressed
-            for k, t in self._pulses.items():
-                if t and now - t <= RAW_PULSE_TTL:
-                    out.add(k)
-        return out
-
-    def take_delta(self):
-        """Return and clear accumulated raw mouse movement (dx, dy)."""
-        with self._lock:
-            d = (self._dx, self._dy)
-            self._dx = 0
-            self._dy = 0
-            return d
-
-    def close(self):
-        try:
-            if self._hwnd and self._old_proc:
-                self._u.SetWindowLongPtrW(self._hwnd, -4, self._old_proc)
-        except Exception:
-            pass
-        self._old_proc = None
-        try:
-            if self.win is not None:
-                self.win.destroy()
-        except Exception:
-            pass
-        self.win = None
 
 
 def _win_u32():
@@ -2023,267 +1735,6 @@ class SourceDockOverlay:
 
 
 # ────────────────────────── 音效库 / 配置 ──────────────────────────
-class SoundLibrary:
-    def __init__(self, config_path, lib_dir):
-        self.path = config_path
-        self.lib_dir = lib_dir
-        self._lock = threading.RLock()
-        self.state = {
-            "sounds": [],
-            "volume": 0.8,             # 输出音量（送队友 / 虚拟麦）
-            "monitor_volume": 0.8,     # 本地监听音量
-            "preview_volume": 0.8,     # 编辑 / 裁剪试听音量
-            "monitor_device": "",
-            "monitor_on": True,
-            "send_device": "",
-            "send_on": False,
-            "stop_hotkey": DEFAULT_STOP_HOTKEY,
-            "geometry": "",
-            "virtual_mic": False,      # 虚拟麦克风开关（关窗口时还原系统默认麦，但记住这个意愿）
-            "mic_device": "",          # 物理麦（sounddevice 设备名）
-            "prev_default_mic": "",    # 接管前的系统默认录音设备 ID（端点 ID）
-            "mic_gain": 1.0,
-            "wheel_on": False,         # 按住语音键是否弹出转盘
-            "sound_hotkeys_on": True,  # 语音包全局快捷键总开关（关闭后仍可用转盘/停止键）
-            "ptt_key": "k",            # 游戏的语音快捷键（默认 K）
-            "wheel_dwell_ms": 900,     # 鼠标悬停多久自动选择（默认 0.9 秒，足够看清）
-            "wheel_relative_sensitivity": 0.55,  # 全屏游戏里相对鼠标移动 -> 转盘指针的灵敏度
-            "wheel_size": 520,         # 所有转盘（含切换转盘选择器）共用的显示尺寸
-            "preselect_mode": False,   # 预选模式：先选中，再按一次语音键才播
-            "replay_hotkey": "",       # 重播上次音效的热键（可选）
-            "stop_fade_ms": 60,        # 停止时的淡出时长（毫秒）
-            "vbc_prompted": False,     # 首次启动是否已经自动提示过安装虚拟声卡
-            "wheel_presets": [],       # 多套转盘预设
-            "wheel_preset": "",        # 当前生效的转盘预设 id
-            "wheel_switch_hotkey": "", # 弹出转盘切换选择器的热键
-            "theme": "midnight",       # 界面主题
-            "intro_seen": False,       # 是否看过新用户使用引导（看过不再自动弹出）
-        }
-        self._load()
-
-    def _load(self):
-        data = None
-        try:
-            if os.path.exists(self.path):
-                with open(self.path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-        except Exception as exc:
-            _log("读取语音包配置失败: %s" % exc)
-            data = None
-        if not isinstance(data, dict):
-            return
-        sounds = []
-        raw_sounds = data.get("sounds")
-        if isinstance(raw_sounds, list):
-            for item in raw_sounds:
-                if not isinstance(item, dict):
-                    continue
-                file_ = item.get("file")
-                if not isinstance(file_, str) or not file_:
-                    continue
-                hk = normalize_hotkey(item.get("hotkey") or "")
-                try:
-                    gain = float(item.get("gain", 1.0))
-                except Exception:
-                    gain = 1.0
-                sounds.append({
-                    "id": str(item.get("id") or uuid.uuid4().hex[:8]),
-                    "name": str(item.get("name") or os.path.splitext(os.path.basename(file_))[0])[:30],
-                    "file": file_,
-                    "hotkey": hk,
-                    "gain": max(0.0, min(2.0, gain)),
-                    "note": str(item.get("note") or "")[:20],
-                })
-        vol = data.get("volume", 0.8)
-        try:
-            vol = max(0.0, min(1.0, float(vol)))
-        except Exception:
-            vol = 0.8
-        def _vol(key):
-            try:
-                return max(0.0, min(1.0, float(data.get(key, vol))))
-            except Exception:
-                return vol
-        self.state.update({
-            "sounds": sounds,
-            "volume": vol,
-            "monitor_volume": _vol("monitor_volume"),
-            "preview_volume": _vol("preview_volume"),
-            "monitor_device": str(data.get("monitor_device") or ""),
-            "monitor_on": bool(data.get("monitor_on", True)),
-            "send_device": str(data.get("send_device") or ""),
-            "send_on": bool(data.get("send_on", False)),
-            "stop_hotkey": normalize_hotkey(data.get("stop_hotkey") or "") or DEFAULT_STOP_HOTKEY,
-            "geometry": str(data.get("geometry") or ""),
-            "virtual_mic": bool(data.get("virtual_mic", False)),
-            "mic_device": str(data.get("mic_device") or ""),
-            "prev_default_mic": str(data.get("prev_default_mic") or ""),
-            "mic_gain": max(0.0, min(2.0, float(data.get("mic_gain", 1.0) or 1.0))),
-            "wheel_on": bool(data.get("wheel_on", False)),
-            "sound_hotkeys_on": bool(data.get("sound_hotkeys_on", True)),
-            "ptt_key": normalize_hotkey(data.get("ptt_key") or "") or "k",
-            "wheel_dwell_ms": max(300, min(3000, int(float(data.get("wheel_dwell_ms", 900) or 900)))),
-            "wheel_relative_sensitivity": max(0.10, min(2.0, float(data.get("wheel_relative_sensitivity", 0.55) or 0.55))),
-            "wheel_size": 520,
-            "preselect_mode": bool(data.get("preselect_mode", False)),
-            "replay_hotkey": normalize_hotkey(data.get("replay_hotkey") or ""),
-            "vbc_prompted": bool(data.get("vbc_prompted", False)),
-            "stop_fade_ms": max(0, min(500, int(float(data.get("stop_fade_ms", 60) or 0)))),
-        })
-        sound_ids = {str(s.get("id")) for s in sounds if s.get("id")}
-        presets = wheel_model.normalize_presets(data.get("wheel_presets"), sound_ids)
-        if not presets:
-            presets = [wheel_model.default_preset()]
-        presets = wheel_model.cleanup_sound_refs(presets, sound_ids)
-        active = str(data.get("wheel_preset") or "")
-        if not any(p.get("id") == active for p in presets):
-            active = presets[0]["id"]
-        # 大小统一为全局值（旧配置第一次迁移时取当前生效转盘的大小），
-        # 颜色/透明度仍保留在各预设里。
-        try:
-            gsize = data.get("wheel_size")
-            if gsize is None:
-                ap = next((p for p in presets if p.get("id") == active), presets[0])
-                gsize = ap.get("size", 520)
-            gsize = max(wheel_model.WHEEL_MIN_SIZE,
-                        min(wheel_model.WHEEL_MAX_SIZE, int(round(float(gsize)))))
-        except Exception:
-            gsize = 520
-        for p in presets:
-            p["size"] = gsize
-        self.state["wheel_size"] = gsize
-        self.state["wheel_presets"] = presets
-        self.state["wheel_preset"] = active
-        th = str(data.get("theme") or "midnight")
-        self.state["theme"] = th if th in themes.THEMES else "midnight"
-        self.state["intro_seen"] = bool(data.get("intro_seen", False))
-        self.state["wheel_switch_hotkey"] = normalize_hotkey(data.get("wheel_switch_hotkey") or "")
-
-    def save(self):
-        with self._lock:
-            data = copy.deepcopy(self.state)
-        tmp = self.path + ".tmp"
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self.path)
-        except Exception as exc:
-            _log("保存语音包配置失败: %s" % exc)
-            try:
-                os.remove(tmp)
-            except Exception:
-                pass
-
-    def get(self):
-        with self._lock:
-            return copy.deepcopy(self.state)
-
-    def resolve(self, sound):
-        """把配置里的 file 解析为绝对路径。"""
-        p = sound.get("file") or ""
-        if os.path.isabs(p):
-            return p
-        return os.path.join(BASE_DIR, p)
-
-    def list_files(self):
-        with self._lock:
-            return list(self.state["sounds"])
-
-    def get_sound(self, sid):
-        with self._lock:
-            for s in self.state["sounds"]:
-                if s["id"] == sid:
-                    return dict(s)
-        return None
-
-    def update_sound(self, sid, **kw):
-        with self._lock:
-            for s in self.state["sounds"]:
-                if s["id"] == sid:
-                    s.update(kw)
-                    self.save()
-                    return True
-        return False
-
-    def remove_sound(self, sid):
-        with self._lock:
-            n = len(self.state["sounds"])
-            self.state["sounds"] = [s for s in self.state["sounds"] if s["id"] != sid]
-            if len(self.state["sounds"]) != n:
-                ids = {s["id"] for s in self.state["sounds"]}
-                wheel_model.cleanup_sound_refs(self.state.get("wheel_presets", []), ids)
-                self.save()
-                return True
-        return False
-
-    def import_file(self, src, name=None, hotkey="", gain=1.0):
-        """把音频拷进 语音包/ 目录并加进库，返回新的 sound dict。"""
-        if not os.path.isfile(src):
-            raise RuntimeError("文件不存在：" + src)
-        os.makedirs(self.lib_dir, exist_ok=True)
-        base = os.path.basename(src)
-        stem, ext = os.path.splitext(base)
-        ext = ext.lower()
-        if ext not in AUDIO_EXT:
-            raise RuntimeError("不支持的格式：" + ext)
-        dst = os.path.join(self.lib_dir, base)
-        k = 2
-        while os.path.exists(dst):
-            dst = os.path.join(self.lib_dir, "%s_%d%s" % (stem, k, ext))
-            k += 1
-        if os.path.abspath(src) != os.path.abspath(dst):
-            shutil.copy2(src, dst)
-        rel = os.path.relpath(dst, BASE_DIR)
-        snd = {
-            "id": uuid.uuid4().hex[:8],
-            "name": (name or stem)[:30],
-            "file": rel,
-            "hotkey": normalize_hotkey(hotkey or ""),
-            "gain": max(0.0, min(2.0, float(gain))),
-            "note": "",
-        }
-        with self._lock:
-            self.state["sounds"].append(snd)
-            self.save()
-        return dict(snd)
-
-    def import_pcm(self, pcm, name=None, gain=1.0, hotkey=""):
-        """把一段 PCM（int16 / 48kHz / 立体声）保存为语音包目录里的 WAV 并加入库。"""
-        if np is None:
-            raise RuntimeError("缺少 numpy")
-        pcm = np.ascontiguousarray(pcm, dtype=np.int16)
-        if pcm.ndim != 2 or pcm.shape[1] != CHANNELS or pcm.shape[0] < 1:
-            raise RuntimeError("PCM 格式不正确")
-        os.makedirs(self.lib_dir, exist_ok=True)
-        stem = "".join(ch for ch in (name or "剪辑") if ch not in '\\/:*?"<>|').strip() or "剪辑"
-        stem = stem[:30]
-        dst = os.path.join(self.lib_dir, stem + ".wav")
-        k = 2
-        while os.path.exists(dst):
-            dst = os.path.join(self.lib_dir, "%s_%d.wav" % (stem, k))
-            k += 1
-        with wave.open(dst, "wb") as wf:
-            wf.setnchannels(CHANNELS)
-            wf.setsampwidth(2)
-            wf.setframerate(RATE)
-            wf.writeframes(pcm.tobytes())
-        rel = os.path.relpath(dst, BASE_DIR)
-        snd = {
-            "id": uuid.uuid4().hex[:8],
-            "name": (name or stem)[:30],
-            "file": rel,
-            "hotkey": normalize_hotkey(hotkey or ""),
-            "gain": max(0.0, min(2.0, float(gain))),
-            "note": "",
-        }
-        with self._lock:
-            self.state["sounds"].append(snd)
-            self.save()
-        return dict(snd)
-
-
 # ────────────────────────── 快捷键录制对话框 ──────────────────────────
 class HotkeyCaptureDialog(tk.Toplevel):
     def __init__(self, parent, current, on_done, on_cancel, height=110):
@@ -2442,7 +1893,10 @@ class SoundBoardWindow(WheelEditorMixin):
             self.root = master.winfo_toplevel()
             self.win = tk.Toplevel(master)
         self._on_close = on_close
-        self.lib = SoundLibrary(CONFIG_FILE, LIB_DIR)
+        self.lib = SoundLibrary(CONFIG_FILE, LIB_DIR, base_dir=BASE_DIR, log=_log)
+        self._library_search = ""
+        self._library_filter_mode = "all"
+        self._library_search_job = None
         self._apply_theme(self.lib.state.get("theme", "midnight"))
         self.player = player if player is not None else AudioPlayer()
         self._owns_player = player is None
@@ -2468,7 +1922,7 @@ class SoundBoardWindow(WheelEditorMixin):
         self._u32 = _win_u32()
         self.raw_mouse = None
         try:
-            self.raw_mouse = RawMouse(self.win)
+            self.raw_mouse = RawMouse(self.win, log=_log)
             _set_raw_mouse(self.raw_mouse)
         except Exception:
             self.raw_mouse = None
@@ -2585,6 +2039,13 @@ class SoundBoardWindow(WheelEditorMixin):
     def _build(self):
         st = self.lib.get()
         apply_window_icon(self.win)
+        try:
+            job = getattr(self, "_library_search_job", None)
+            if job is not None:
+                self.win.after_cancel(job)
+                self._library_search_job = None
+        except Exception:
+            self._library_search_job = None
         try:
             if self._scroll_hub is not None:
                 self._scroll_hub.clear()
@@ -2903,13 +2364,30 @@ class SoundBoardWindow(WheelEditorMixin):
                         pass
             for key, tip in (
                     ("edit", "打开编辑：快捷键、单条音量、试听和音频剪辑。"),
-                    ("delete", "从库存移除这条语音包；会先确认，音频文件仍保留在 语音包/ 文件夹。")):
+                    ("delete", "从库存移除这条语音包；会先确认，音频文件仍保留在 语音包/ 文件夹。"),
+                    ("star", "收藏 / 取消收藏这条语音包，可在「收藏」视图里快速找到。")):
                 w = tile.get(key)
                 if w is not None:
                     try:
                         self._tooltips.attach(w, tip)
                     except Exception:
                         pass
+        search_entry = getattr(self, "search_entry", None)
+        if search_entry is not None:
+            try:
+                self._tooltips.attach(
+                    search_entry, "按名称、备注、快捷键或文件名搜索；多个词用空格分隔。")
+            except Exception:
+                pass
+        for mode, tip in (("all", "显示全部语音包。"),
+                          ("favorite", "只显示已收藏的语音包；点卡片右上角星标收藏。"),
+                          ("recent", "只显示最近播放过的语音包。")):
+            w = getattr(self, "filter_btns", {}).get(mode)
+            if w is not None:
+                try:
+                    self._tooltips.attach(w, tip)
+                except Exception:
+                    pass
         self._tooltip_count = self._tooltips.count
 
     def _open_theme_menu(self):
@@ -3247,6 +2725,35 @@ class SoundBoardWindow(WheelEditorMixin):
                  font=("Microsoft YaHei UI", 11, "bold")).pack(side="left")
         tk.Label(sec, text="点击卡片播放 · 双击卡片改名 · 右上角垃圾桶删除 · 铅笔编辑快捷键、音量和音频剪辑", bg=BG, fg=MUTED,
                  font=("Microsoft YaHei UI", 8)).pack(side="left", padx=(10, 0))
+
+        # 搜索与视图筛选（全部 / 收藏 / 最近）
+        search_row = tk.Frame(parent, bg=BG)
+        search_row.pack(fill="x", pady=(6, 0))
+        tk.Label(search_row, text="搜索", bg=BG, fg=MUTED,
+                 font=("Microsoft YaHei UI", 8)).pack(side="left")
+        self.search_var = tk.StringVar(value=getattr(self, "_library_search", ""))
+        self.search_entry = tk.Entry(
+            search_row, textvariable=self.search_var, bg=CARD2, fg=TEXT,
+            insertbackground=TEXT, relief="flat", font=("Microsoft YaHei UI", 9),
+            highlightthickness=1, highlightbackground=LINE, highlightcolor=ON)
+        self.search_entry.pack(side="left", fill="x", expand=True, padx=(8, 8), ipady=4)
+        self.search_entry.bind("<Escape>", lambda e: self._clear_library_search())
+        self.search_var.trace_add("write", self._on_library_search_changed)
+        self._btn(search_row, "清除", self._clear_library_search, padx=8).pack(side="left")
+        self.search_count_lbl = tk.Label(search_row, text="", bg=BG, fg=MUTED,
+                                         font=("Microsoft YaHei UI", 8))
+        self.search_count_lbl.pack(side="left", padx=(8, 0))
+        self.filter_btns = {}
+        for _mode, _label in (("all", "全部"), ("favorite", "收藏"), ("recent", "最近")):
+            _b = tk.Button(
+                search_row, text=_label, command=lambda m=_mode: self._set_library_filter(m),
+                bg=CARD2, fg=SUB, relief="flat", bd=0, padx=9, pady=4,
+                font=("Microsoft YaHei UI", 8), cursor="hand2",
+                activebackground=ON, activeforeground="#ffffff",
+                highlightthickness=0, takefocus=0)
+            _b.pack(side="right", padx=(6, 0))
+            self.filter_btns[_mode] = _b
+        self._refresh_library_filter_buttons()
 
         # 音效网格（可滚动）
         grid_wrap = tk.Frame(parent, bg=BG)
@@ -4374,6 +3881,117 @@ class SoundBoardWindow(WheelEditorMixin):
         except Exception:
             pass
 
+    # ---------- 语音包搜索 / 收藏 / 最近 ----------
+    def _library_visible_sounds(self):
+        try:
+            return filter_sounds(
+                self.lib.list_files(),
+                query=getattr(self, "_library_search", ""),
+                mode=getattr(self, "_library_filter_mode", "all"),
+                recent_ids=self.lib.state.get("recent_sounds") or [])
+        except Exception:
+            return self.lib.list_files()
+
+    def _refresh_library_filter_buttons(self):
+        for mode, btn in getattr(self, "filter_btns", {}).items():
+            active = (mode == getattr(self, "_library_filter_mode", "all"))
+            try:
+                btn.configure(bg=(ON if active else CARD2),
+                              fg=("#ffffff" if active else SUB),
+                              activebackground=(ON_HOVER if active else CARD2))
+            except Exception:
+                pass
+
+    def _on_library_search_changed(self, *args):
+        job = getattr(self, "_library_search_job", None)
+        if job is not None:
+            try:
+                self.win.after_cancel(job)
+            except Exception:
+                pass
+        try:
+            self._library_search_job = self.win.after(120, self._apply_library_search_entry)
+        except Exception:
+            self._library_search_job = None
+
+    def _apply_library_search_entry(self):
+        self._library_search_job = None
+        try:
+            self._library_search = self.search_var.get().strip()
+        except Exception:
+            self._library_search = ""
+        self._apply_library_filter()
+
+    def _apply_library_filter(self):
+        try:
+            self._rebuild_grid()
+            if hasattr(self, "canvas"):
+                self.canvas.yview_moveto(0.0)
+        except Exception:
+            pass
+
+    def _clear_library_search(self):
+        try:
+            self.search_var.set("")
+        except Exception:
+            self._library_search = ""
+        job = getattr(self, "_library_search_job", None)
+        if job is not None:
+            try:
+                self.win.after_cancel(job)
+            except Exception:
+                pass
+            self._library_search_job = None
+        self._library_search = ""
+        self._apply_library_filter()
+        try:
+            self.search_entry.focus_set()
+        except Exception:
+            pass
+        return "break"
+
+    def _reset_library_filter(self):
+        self._library_filter_mode = "all"
+        self._library_search = ""
+        try:
+            self.search_var.set("")
+        except Exception:
+            pass
+        job = getattr(self, "_library_search_job", None)
+        if job is not None:
+            try:
+                self.win.after_cancel(job)
+            except Exception:
+                pass
+            self._library_search_job = None
+        self._refresh_library_filter_buttons()
+        self._apply_library_filter()
+
+    def _set_library_filter(self, mode):
+        if mode not in ("all", "favorite", "recent"):
+            mode = "all"
+        self._library_filter_mode = mode
+        self._refresh_library_filter_buttons()
+        self._apply_library_filter()
+
+    def _update_library_count(self, shown, total):
+        try:
+            if getattr(self, "_library_search", "") or getattr(self, "_library_filter_mode", "all") != "all":
+                self.search_count_lbl.configure(text="找到 %d / %d" % (shown, total))
+            else:
+                self.search_count_lbl.configure(text="共 %d 个" % total)
+        except Exception:
+            pass
+
+    def _toggle_favorite(self, sid):
+        snd = self.lib.get_sound(sid)
+        if not snd:
+            return
+        new = not bool(snd.get("favorite", False))
+        self.lib.update_sound(sid, favorite=new)
+        self._set_status(("已收藏" if new else "已取消收藏") + "「%s」" % snd.get("name", ""), "info")
+        self._apply_library_filter()
+
     # ---------- 音效网格 ----------
     def _rebuild_grid(self):
         for child in self.inner.winfo_children():
@@ -4383,6 +4001,7 @@ class SoundBoardWindow(WheelEditorMixin):
                 pass
         self._tiles = {}
         sounds = self.lib.list_files()
+        visible = self._library_visible_sounds()
         st = self.lib.get()
         self._sounds_by_id = {s["id"]: dict(s) for s in sounds}
         self._volume = st["volume"]
@@ -4405,14 +4024,28 @@ class SoundBoardWindow(WheelEditorMixin):
                      justify="center").pack()
             self._btn(wrap, "添加第一段音频", self._add_files, accent=True,
                       icon="plus").pack(pady=(16, 0))
+        elif not visible:
+            cols = self._library_cols_for_width(self.canvas.winfo_width())
+            wrap = tk.Frame(self.inner, bg=BG)
+            wrap.grid(row=0, column=0, columnspan=cols, pady=(42, 16))
+            empty_img = load_icon("music.png", 56)
+            if empty_img is not None:
+                tk.Label(wrap, image=empty_img, bg=BG).pack()
+            tk.Label(wrap, text="没有匹配的语音包", bg=BG, fg=TEXT,
+                     font=("Microsoft YaHei UI", 14, "bold")).pack(pady=(12, 6))
+            tk.Label(wrap, text="换个关键词，或者清空搜索 / 筛选后查看全部语音包。",
+                     bg=BG, fg=MUTED, font=("Microsoft YaHei UI", 9)).pack()
+            self._btn(wrap, "清空搜索和筛选", self._reset_library_filter, accent=True,
+                      icon="refresh").pack(pady=(16, 0))
         else:
             cols = self._library_cols_for_width(self.canvas.winfo_width())
-            for idx, snd in enumerate(sounds):
+            for idx, snd in enumerate(visible):
                 r, c = divmod(idx, cols)
                 self._make_tile(r, c, snd)
         self._grid_cols = cols
         self._configure_library_columns(cols)
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        self._update_library_count(len(visible), len(sounds))
         self._update_head_state()
         try:
             self._refresh_wheel_editor()
@@ -4455,6 +4088,11 @@ class SoundBoardWindow(WheelEditorMixin):
                                                   cursor="hand2", padx=4)
         delete.pack(side="right", padx=(0, 2))
         delete.bind("<Button-1>", lambda e, i=sid: self._remove_sound(i))
+        star = tk.Label(top, text=("★" if snd.get("favorite") else "☆"), bg=CARD,
+                        fg=(WARN_C if snd.get("favorite") else MUTED),
+                        font=("Segoe UI Symbol", 12), cursor="hand2", padx=4, pady=0)
+        star.pack(side="right", padx=(0, 2))
+        star.bind("<Button-1>", lambda e, i=sid: self._toggle_favorite(i))
 
         name = tk.Label(host, text=snd.get("name", ""), bg=CARD, fg=TEXT,
                         font=("Microsoft YaHei UI", 12, "bold"), anchor="w", justify="left",
@@ -4465,7 +4103,7 @@ class SoundBoardWindow(WheelEditorMixin):
         sub.pack(fill="x", padx=14, pady=(3, 12))
 
         tile = {"card": card, "body": host, "top": top, "badge": badge,
-                "name": name, "sub": sub, "edit": edit, "delete": delete}
+                "name": name, "sub": sub, "edit": edit, "delete": delete, "star": star}
         self._tiles[sid] = tile
         for w in (card, host, top, badge, name, sub):
             w.bind("<Button-1>", lambda e, i=sid: self._play_sound(i))
@@ -4489,7 +4127,8 @@ class SoundBoardWindow(WheelEditorMixin):
             return
         playing = (self._playing == sid)
         bgc = PLAY_BG if playing else CARD
-        for w in (t.get("body"), t["top"], t["name"], t["sub"], t["edit"], t.get("delete")):
+        for w in (t.get("body"), t["top"], t["name"], t["sub"], t["edit"],
+                  t.get("delete"), t.get("star")):
             if w is None:
                 continue
             try:
@@ -4506,6 +4145,12 @@ class SoundBoardWindow(WheelEditorMixin):
         t["badge"].configure(bg=(ON if playing else (ON_DIM if hk_active else OFF)),
                              fg=("#ffffff" if playing else (ON_TX if hk_active else MUTED)))
         t["name"].configure(fg=("#ffffff" if playing else TEXT))
+        fav = bool(self._sounds_by_id.get(sid, {}).get("favorite"))
+        try:
+            t["star"].configure(bg=bgc, fg=(WARN_C if fav else MUTED),
+                                text=("★" if fav else "☆"))
+        except Exception:
+            pass
 
     def _update_head_state(self):
         sounds = self.lib.list_files()
@@ -4628,6 +4273,20 @@ class SoundBoardWindow(WheelEditorMixin):
             own = float(snd.get("gain", 1.0)) if gain_override is None else float(gain_override)
             self.player.play(sid, pcm, own)
             self._last_clip_sid = sid
+            try:
+                with self.lib._lock:
+                    recent = [x for x in (self.lib.state.get("recent_sounds") or []) if x != sid]
+                    recent.insert(0, sid)
+                    self.lib.state["recent_sounds"] = recent[:30]
+                    self.lib.save()
+                if (getattr(self, "_library_filter_mode", "all") == "recent"
+                        and not from_thread):
+                    try:
+                        self.win.after(250, self._apply_library_filter)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
             if not from_thread:
                 self._set_status("▶ " + snd.get("name", ""), "ok")
         except Exception as exc:
@@ -5205,6 +4864,13 @@ class SoundBoardWindow(WheelEditorMixin):
         if self._closing:
             return
         self._closing = True
+        try:
+            job = getattr(self, "_library_search_job", None)
+            if job is not None:
+                self.win.after_cancel(job)
+                self._library_search_job = None
+        except Exception:
+            pass
         try:
             if self._media_state:
                 self._stop_media_broadcast()

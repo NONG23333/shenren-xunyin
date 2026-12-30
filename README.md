@@ -7,7 +7,7 @@
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![release](https://img.shields.io/github/v/release/NONG23333/shenren-xunyin)](https://github.com/NONG23333/shenren-xunyin/releases)
 
-![神人讯音主界面](docs/screenshots/main-window-actions.png)
+![神人讯音主界面](docs/screenshots/main-window-search.png)
 
 ## 这是什么
 
@@ -35,6 +35,7 @@
 - 连续剪辑：保存为新语音包后剪辑窗口保持打开，原音频和选区不动，可继续裁剪下一个片段。
 - 剪辑窗口加大并可自由调整大小；波形拖动只更新选区，不再整幅重绘；点击起点/终点手柄后可用滚轮微调（0.02 秒/格，Shift 为 0.1 秒/格）。
 - 卡片快捷操作：双击卡片直接改名，右上角垃圾桶直接删除（会先确认）；底部播放栏左侧有独立的停止键，不用再移到上方工具栏。
+- 库存搜索：支持按名称、备注、快捷键或文件名搜索，多个词用空格分隔；可按「全部 / 收藏 / 最近」筛选，卡片右上角星标可收藏。
 
 ### 语音转盘
 
@@ -152,11 +153,17 @@ python build_dist.py
 
 ```
 soundboard.py            主程序 / 语音包库存 / 转盘控制 / 声音输出
+app_constants.py         共享常量（采样率、音频扩展名、默认停止键等）
+hotkey_utils.py          快捷键解析、规范化和显示
+raw_mouse.py             后台 Raw Input 鼠标/滚轮监听
+sound_library.py         语音包库存、配置、收藏和最近播放持久化
+library_filter.py        库存搜索、收藏/最近筛选（纯函数）
 wheel_editor.py          转盘编辑页（预设、扇区、环切、大小、颜色）
 wheel_model.py           转盘 / 环切 / 分页的数据模型（纯函数）
 wheel_render.py          Pillow 超采样转盘与音源栏渲染
 ui_kit.py                圆角卡片、按钮、开关、滚动条、悬停提示
 audio_trim.py            音频波形裁剪
+wheel_transfer.py        转盘 .sxwheel 导出/导入
 virtual_audio.py         虚拟声卡检测与官方安装包引导
 themes.py                四套配色
 make_icons.py            程序化绘制应用图标和界面小图标

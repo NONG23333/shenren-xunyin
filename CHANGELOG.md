@@ -28,6 +28,29 @@
 | `音频路由_配置.json` | 首次运行后生成/升级；旧版扁平 `exe → 设备ID` 直接兼容，新增 `_meta` 字段 |
 | `音频路由_日志.txt` | 首次运行后生成，排障用；超过 512KB 自动截尾 |
 
+## v43 补充：大语音库搜索/收藏/最近 + 代码模块拆分
+
+### 语音包库存搜索与筛选
+
+- 搜索框：支持按**名称、备注、快捷键、文件名**搜索，多个词用空格分隔（全部命中才算匹配）；输入有 120ms 防抖，不会每敲一个字都重建网格；`Esc` 或「清除」可清空。
+- 视图切换：**全部 / 收藏 / 最近**。收藏状态保存在每个语音包的新字段 `favorite` 中；最近播放写入配置 `recent_sounds`（最多 30 条，按最近顺序），跨启动保留。
+- 卡片右上角新增 ☆/★ 星标，单击即可收藏或取消收藏；收藏视图和「最近」视图随配置持久化。
+- 搜索/筛选无结果时显示「没有匹配的语音包」和「清空搜索和筛选」按钮；数量标签显示「共 N 个」或「找到 X / N」。
+- 播放语音包时自动更新最近列表（本机卡片、转盘、快捷键播放都会记录）；预设/转盘导出导入不改变收藏与最近记录。
+- 新增 `library_filter.py` 纯函数筛选模块，便于独立测试；`SoundLibrary` 增加 favorite / recent_sounds 持久化字段，旧配置兼容。
+
+### 代码结构：从 soundboard.py 拆出基础模块
+
+- `app_constants.py`：采样率、声道、块大小、支持的音频扩展名、默认停止键、Raw Input 鼠标 token 等共享常量。
+- `hotkey_utils.py`：`normalize_hotkey / parse_hotkey / pretty_hotkey / keysym_to_key` 和 VK 表。
+- `raw_mouse.py`：Raw Input 的 `RAWINPUTDEVICE / RAWINPUTHEADER / RAWMOUSE / RawMouse`；隐藏 Tk 窗口 + WndProc 实现不变。
+- `sound_library.py`：`SoundLibrary`（配置读写、语音包库、导入音频/PCM、收藏与最近播放）；构造函数支持传入 `base_dir` 和日志回调。
+- `library_filter.py`：搜索、收藏、最近视图的纯函数。
+- `soundboard.py` 保留窗口、播放引擎、轮盘、设备等与 UI 强耦合部分；`sb.RawMouse / sb.SoundLibrary` 等旧导入路径仍可用；所有测试未改动接口。
+- 这是渐进式拆分，风险集中在已测试的数据/工具层；`soundboard.py` 从约 5465 行降到约 4918 行，后续可继续拆 `AudioPlayer`、`MicPassthrough`、`WheelOverlay` 等。
+- **测试**：路由 82 + 界面 39 + 语音包 183 + 转盘/预设 122，全部通过；新增筛选纯函数 7 项、UI 搜索/收藏/最近 8 项检查。
+- **本机部署**：v43 已部署到 `Z:\ziliao\神人讯音\` 并重启（PID 5520）；GitHub 发布 v43（zip SHA256 `B1F8E2F9…3D6A`）。
+
 ## v42 补充：转盘编辑页增加「试听此格」
 
 - 问题：转盘编辑页只有「清除此格」「备注此格…」，选中格子后没有试听入口；左上方/下方也没有对应试听按钮，用户无法在编辑转盘时确认格子里的语音。
