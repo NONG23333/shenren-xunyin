@@ -30,7 +30,7 @@ import wave
 from concurrent.futures import ThreadPoolExecutor
 
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, simpledialog
 
 if getattr(sys, "frozen", False):
     BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
@@ -2670,9 +2670,10 @@ class SoundBoardWindow(WheelEditorMixin):
             stf = tk.Frame(main, bg=CARD, highlightthickness=1, highlightbackground=LINE)
             stf.pack(side="bottom", fill="x", padx=28, pady=(10, 16))
             host = stf
-        dot = load_icon("dot.png")
-        if dot is not None:
-            tk.Label(host, image=dot, bg=CARD).pack(side="left", padx=(12, 6), pady=10)
+        # 底部播放栏左侧的停止键：不用再把鼠标移到上方工具栏的停止按钮。
+        self.stop_bar_btn = self._btn(host, "停止", self._stop_play, danger=True,
+                                      icon="stop", padx=10)
+        self.stop_bar_btn.pack(side="left", padx=(10, 8), pady=(3, 3))
         self.status = tk.Label(host, text="就绪", bg=CARD, fg=MUTED, anchor="w", justify="left",
                                font=("Microsoft YaHei UI", 9), wraplength=820)
         self.status.pack(side="left", fill="x", expand=True, padx=(0, 12), pady=10)
@@ -2774,7 +2775,7 @@ class SoundBoardWindow(WheelEditorMixin):
 
     # ---------- 悬停功能提示 ----------
     _TOOLTIPS = {
-        "语音包库存": "管理语音包：点卡片播放，右上角铅笔改快捷键、音量与剪辑。",
+        "语音包库存": "管理语音包：点卡片播放，双击卡片改名，右上角垃圾桶删除，铅笔编辑快捷键、音量与剪辑。",
         "转盘编辑": "编辑按住语音键打开的转盘：放语音包、环切、调大小与颜色。",
         "使用引导": "重新打开新用户使用引导，随时可看。",
         "添加音频": "导入 mp3 / wav / flac / ogg 等音频文件到语音包库存。",
@@ -2790,7 +2791,7 @@ class SoundBoardWindow(WheelEditorMixin):
         "监听音量": "本地耳机里听到的音效和媒体回传音量，不影响队友。",
         "试听音量": "编辑语音包或裁剪音频时试听的音量，不影响正常播放。",
         "声音输出": "决定声音送到哪里，并集中管理输出、监听、试听三路音量。",
-        "语音包": "点击卡片播放；右上角铅笔可设置快捷键、单独音量、试听和剪辑。",
+        "语音包": "点击卡片播放；双击卡片可改名；右上角垃圾桶删除，铅笔可设置快捷键、单独音量、试听和剪辑。",
         "转盘列表": "管理多套转盘：开关决定是否出现在切换选择器里，点名字切换当前转盘。",
         "语音包库": "每个语音包是一张可拖动的卡片，拖到转盘格子上即可放置。",
         "按住语音键打开转盘": "勾选后，按住语音键会弹出转盘；松开或再按一次即关闭。",
@@ -2890,12 +2891,21 @@ class SoundBoardWindow(WheelEditorMixin):
             hk = pretty_hotkey(snd.get("hotkey") or "")
             desc = "点击播放「%s」。%s" % (snd.get("name", "语音"),
                                      ("快捷键 " + hk + "；" if hk else "") +
-                                     "右上角铅笔可改快捷键、单独音量、试听和剪辑。")
+                                     "双击卡片可改名；右上角垃圾桶删除，铅笔可改快捷键、单独音量、试听和剪辑。")
             for key in ("card", "body", "name", "badge"):
                 w = tile.get(key)
                 if w is not None:
                     try:
                         self._tooltips.attach(w, desc)
+                    except Exception:
+                        pass
+            for key, tip in (
+                    ("edit", "打开编辑：快捷键、单条音量、试听和音频剪辑。"),
+                    ("delete", "从库存移除这条语音包；会先确认，音频文件仍保留在 语音包/ 文件夹。")):
+                w = tile.get(key)
+                if w is not None:
+                    try:
+                        self._tooltips.attach(w, tip)
                     except Exception:
                         pass
         self._tooltip_count = self._tooltips.count
@@ -2925,7 +2935,7 @@ class SoundBoardWindow(WheelEditorMixin):
          "下面用 3 步带你快速上手。"),
         ("第一步：把语音包放进来",
          "• 点上方「添加音频」导入 mp3 / wav / flac / ogg 等文件\n"
-         "• 点卡片即可播放；右上角铅笔可改快捷键、单条音量、试听和剪辑\n"
+        "• 点卡片即可播放；双击卡片改名；右上角垃圾桶删除，铅笔可改快捷键、单条音量、试听和剪辑\n"
          "• 工具栏右侧「语音包快捷键」是总开关：主要用转盘时可以关掉，避免误触\n"
          "• 「停止键」可设置任意时刻都能用的全局停止快捷键"),
         ("第二步：把声音送给队友",
@@ -3233,7 +3243,7 @@ class SoundBoardWindow(WheelEditorMixin):
         sec.pack(fill="x", pady=(6, 2))
         tk.Label(sec, text="语音包", bg=BG, fg=TEXT,
                  font=("Microsoft YaHei UI", 11, "bold")).pack(side="left")
-        tk.Label(sec, text="点击卡片播放 · 点右上角铅笔设置快捷键、音量和音频剪辑", bg=BG, fg=MUTED,
+        tk.Label(sec, text="点击卡片播放 · 双击卡片改名 · 右上角垃圾桶删除 · 铅笔编辑快捷键、音量和音频剪辑", bg=BG, fg=MUTED,
                  font=("Microsoft YaHei UI", 8)).pack(side="left", padx=(10, 0))
 
         # 音效网格（可滚动）
@@ -4436,6 +4446,13 @@ class SoundBoardWindow(WheelEditorMixin):
                                                   font=("Segoe UI Symbol", 10), cursor="hand2", padx=4)
         edit.pack(side="right")
         edit.bind("<Button-1>", lambda e, i=sid: self._edit_sound(i))
+        del_img = load_icon("trash.png", 16)
+        delete = tk.Label(top, image=del_img, bg=CARD, cursor="hand2", padx=4, pady=2) \
+            if del_img is not None else tk.Label(top, text="×", bg=CARD, fg=ERR_C,
+                                                  font=("Segoe UI Symbol", 12),
+                                                  cursor="hand2", padx=4)
+        delete.pack(side="right", padx=(0, 2))
+        delete.bind("<Button-1>", lambda e, i=sid: self._remove_sound(i))
 
         name = tk.Label(host, text=snd.get("name", ""), bg=CARD, fg=TEXT,
                         font=("Microsoft YaHei UI", 12, "bold"), anchor="w", justify="left",
@@ -4446,10 +4463,11 @@ class SoundBoardWindow(WheelEditorMixin):
         sub.pack(fill="x", padx=14, pady=(3, 12))
 
         tile = {"card": card, "body": host, "top": top, "badge": badge,
-                "name": name, "sub": sub, "edit": edit}
+                "name": name, "sub": sub, "edit": edit, "delete": delete}
         self._tiles[sid] = tile
         for w in (card, host, top, badge, name, sub):
             w.bind("<Button-1>", lambda e, i=sid: self._play_sound(i))
+            w.bind("<Double-Button-1>", lambda e, i=sid: self._rename_sound(i))
         self._style_tile(sid)
 
     def _sub_text(self, snd):
@@ -4469,7 +4487,9 @@ class SoundBoardWindow(WheelEditorMixin):
             return
         playing = (self._playing == sid)
         bgc = PLAY_BG if playing else CARD
-        for w in (t.get("body"), t["top"], t["name"], t["sub"], t["edit"]):
+        for w in (t.get("body"), t["top"], t["name"], t["sub"], t["edit"], t.get("delete")):
+            if w is None:
+                continue
             try:
                 w.configure(bg=bgc)
             except Exception:
@@ -4904,6 +4924,33 @@ class SoundBoardWindow(WheelEditorMixin):
         if not snd:
             return
         EditSoundDialog(self, snd, sid)
+
+    def _rename_sound(self, sid):
+        """Double-click a card to rename it quickly without opening the edit dialog."""
+        snd = self.lib.get_sound(sid)
+        if not snd:
+            return
+        # 双击时第一次点击可能已经开始播放这条语音，重命名时顺手停掉，避免边改边响。
+        try:
+            if hasattr(self.player, "current_id") and self.player.current_id() == sid:
+                self.player.stop()
+        except Exception:
+            pass
+        name = simpledialog.askstring("重命名语音包", "新的名称：",
+                                      initialvalue=snd.get("name", ""),
+                                      parent=self.win)
+        if name is None:
+            return
+        name = name.strip()[:30]
+        if not name:
+            self._set_status("名称不能为空", "warn")
+            return
+        if name == snd.get("name"):
+            return
+        self.lib.update_sound(sid, name=name)
+        self._rebuild_grid()
+        self._register_hotkeys()
+        self._set_status("已重命名为「%s」" % name, "ok")
 
     def _remove_sound(self, sid):
         snd = self.lib.get_sound(sid)

@@ -7,7 +7,7 @@
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![release](https://img.shields.io/github/v/release/NONG23333/shenren-xunyin)](https://github.com/NONG23333/shenren-xunyin/releases)
 
-![神人讯音主界面](docs/screenshots/main-window-clean.png)
+![神人讯音主界面](docs/screenshots/main-window-actions.png)
 
 ## 这是什么
 
@@ -34,6 +34,7 @@
 - 播放进度：主界面底部播放栏显示当前时间 / 总时长，进度条可点击或拖动跳转；剪辑窗口的试听也有随动小进度条，拖动即可从该位置继续试听。
 - 连续剪辑：保存为新语音包后剪辑窗口保持打开，原音频和选区不动，可继续裁剪下一个片段。
 - 剪辑窗口加大并可自由调整大小；波形拖动只更新选区，不再整幅重绘；点击起点/终点手柄后可用滚轮微调（0.02 秒/格，Shift 为 0.1 秒/格）。
+- 卡片快捷操作：双击卡片直接改名，右上角垃圾桶直接删除（会先确认）；底部播放栏左侧有独立的停止键，不用再移到上方工具栏。
 
 ### 语音转盘
 
