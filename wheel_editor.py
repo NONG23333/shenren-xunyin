@@ -62,8 +62,9 @@ class WheelEditorMixin:
         row.pack(fill="x", pady=2)
         self.wheel_on = tk.BooleanVar(value=bool(st.get("wheel_on", False)))
         self._toggle(row, self.wheel_on, self._on_wheel_toggle).pack(side="left")
-        tk.Label(row, text="按住语音键打开转盘", bg=CARD, fg=TEXT,
-                 font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(9, 0))
+        self.wheel_mode_lbl = tk.Label(row, text="按住语音键打开转盘", bg=CARD, fg=TEXT,
+                                       font=("Microsoft YaHei UI", 9))
+        self.wheel_mode_lbl.pack(side="left", padx=(9, 0))
         self.ptt_btn = self._btn(row, "语音键：" + self._pretty_ptt(), self._change_ptt_key, padx=8)
         self.ptt_btn.pack(side="right")
         self._btn(row, "", lambda: self._fade_step(20), icon="plus", padx=7).pack(side="right")
@@ -101,6 +102,38 @@ class WheelEditorMixin:
                                           highlightthickness=0, takefocus=0)
         if self.lib.state.get("replay_hotkey"):
             self.replay_clear_btn.pack(side="right", padx=(2, 0))
+
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=(4, 2))
+        tk.Label(row, text="轮盘键", bg=CARD, fg=MUTED,
+                 font=("Microsoft YaHei UI", 8)).pack(side="left")
+        self.wheel_open_btn = self._btn(row, self._wheel_open_text(),
+                                        self._change_wheel_open_key, padx=8)
+        self.wheel_open_btn.pack(side="left", padx=(8, 0))
+        self.wheel_open_clear_btn = tk.Button(row, text="×", command=self._clear_wheel_open_key,
+                                              bg=CARD, fg=MUTED, relief="flat", bd=0, padx=4, pady=3,
+                                              font=("Microsoft YaHei UI", 9), cursor="hand2",
+                                              activebackground=CARD, activeforeground="#f87171",
+                                              highlightthickness=0, takefocus=0)
+        if self.lib.state.get("wheel_open_key"):
+            self.wheel_open_clear_btn.pack(side="left", padx=(2, 0))
+        tk.Label(row, text="轮盘键只选不播；语音键触发已预选", bg=CARD, fg=MUTED,
+                 font=("Microsoft YaHei UI", 8)).pack(side="right")
+        self._update_wheel_key_labels()
+
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=(4, 2))
+        tk.Label(row, text="选盘方式", bg=CARD, fg=MUTED,
+                 font=("Microsoft YaHei UI", 8)).pack(side="left")
+        self.wheel_pick_btns = {}
+        for mode, label in (("dwell", "悬停计时"), ("release", "松开选择"),
+                            ("keyboard", "键盘数字键")):
+            b = self._btn(row, label, lambda m=mode: self._set_wheel_pick_mode(m), padx=8)
+            b.pack(side="left", padx=(8 if mode == "dwell" else 6, 0))
+            self.wheel_pick_btns[mode] = b
+        tk.Label(row, text="键盘模式用数字键 1-8，不移动鼠标", bg=CARD, fg=MUTED,
+                 font=("Microsoft YaHei UI", 8)).pack(side="right")
+        self._refresh_wheel_pick_buttons()
 
         row = tk.Frame(body, bg=CARD)
         row.pack(fill="x", pady=(4, 2))

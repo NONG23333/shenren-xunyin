@@ -1934,6 +1934,8 @@ class SoundBoardWindow(WheelEditorMixin):
         self.wheel_open = False
         self._wheel_consumed = False
         self._ptt_prev_down = False
+        self._wheel_prev_down = False
+        self._voice_prev_down = False
         self._wheel_hover = None
         self._wheel_dwell_start = 0.0
         self._wheel_open_time = 0.0
@@ -1974,6 +1976,10 @@ class SoundBoardWindow(WheelEditorMixin):
         self._monitor_volume = st.get("monitor_volume", self._volume)
         self._preview_volume = st.get("preview_volume", self._volume)
         self.ptt_key = normalize_hotkey(st.get("ptt_key") or "") or "k"
+        self.wheel_open_key = normalize_hotkey(st.get("wheel_open_key") or "")
+        self.wheel_pick_mode = (st.get("wheel_pick_mode")
+                                if st.get("wheel_pick_mode") in ("dwell", "release", "keyboard")
+                                else "dwell")
         self._scroll_hub = ScrollHub(self.win) if ScrollHub is not None else None
         self._build()
         self._refresh_devices(initial=True)
@@ -3348,6 +3354,92 @@ class SoundBoardWindow(WheelEditorMixin):
         except Exception:
             pass
 
+    def _wheel_key_combo(self):
+        return self.wheel_open_key or self.ptt_key
+
+    def _dual_key_mode(self):
+        return bool(self.wheel_open_key and self.wheel_open_key != self.ptt_key)
+
+    def _use_preselection(self):
+        return bool(self.lib.state.get("preselect_mode")
+                    or self._dual_key_mode()
+                    or self.lib.state.get("wheel_pick_mode") == "release")
+
+    def _wheel_open_text(self):
+        if getattr(self, "wheel_open_key", ""):
+            return "轮盘键：" + pretty_hotkey(self.wheel_open_key)
+        return "轮盘键：同语音键"
+
+    def _update_wheel_key_labels(self):
+        try:
+            if hasattr(self, "wheel_mode_lbl"):
+                self.wheel_mode_lbl.configure(
+                    text=("按住轮盘键打开转盘" if getattr(self, "wheel_open_key", "")
+                          else "按住语音键打开转盘"))
+            if hasattr(self, "wheel_open_btn"):
+                self.wheel_open_btn.configure(text=self._wheel_open_text())
+            if hasattr(self, "wheel_open_clear_btn"):
+                if getattr(self, "wheel_open_key", ""):
+                    self.wheel_open_clear_btn.pack(side="left", padx=(2, 0))
+                else:
+                    self.wheel_open_clear_btn.pack_forget()
+        except Exception:
+            pass
+
+    def _refresh_wheel_pick_buttons(self):
+        mode = self.lib.state.get("wheel_pick_mode", "dwell")
+        for m, btn in getattr(self, "wheel_pick_btns", {}).items():
+            active = (m == mode)
+            try:
+                btn.configure(bg=(ON if active else CARD2),
+                              fg=("#ffffff" if active else SUB),
+                              hover=(ON_HOVER if active else HOVER))
+            except Exception:
+                pass
+
+    def _change_wheel_open_key(self):
+        def done(combo):
+            combo = normalize_hotkey(combo or "")
+            self.wheel_open_key = combo
+            self.lib.state["wheel_open_key"] = combo
+            if combo and combo != self.ptt_key:
+                self.lib.state["preselect_mode"] = True
+                try:
+                    self.preselect_var.set(True)
+                except Exception:
+                    pass
+            self.lib.save()
+            self._update_wheel_key_labels()
+            self._wheel_release()
+            self._set_status(
+                ("轮盘键已设为 " + pretty_hotkey(combo)) if combo
+                else "轮盘键已恢复为与语音键相同", "ok" if combo else "info")
+
+        self._capture_hotkey(self.win, self.wheel_open_key or "", done, None)
+
+    def _clear_wheel_open_key(self):
+        self.wheel_open_key = ""
+        self.lib.state["wheel_open_key"] = ""
+        self.lib.save()
+        self._update_wheel_key_labels()
+        self._set_status("轮盘键已恢复为与语音键相同", "info")
+
+    def _set_wheel_pick_mode(self, mode):
+        if mode not in ("dwell", "release", "keyboard"):
+            return
+        self.lib.state["wheel_pick_mode"] = mode
+        self.wheel_pick_mode = mode
+        if mode == "release":
+            self.lib.state["preselect_mode"] = True
+            try:
+                self.preselect_var.set(True)
+            except Exception:
+                pass
+        self.lib.save()
+        self._refresh_wheel_pick_buttons()
+        labels = {"dwell": "悬停计时", "release": "松开轮盘键选择", "keyboard": "键盘数字键"}
+        self._set_status("选盘方式：" + labels.get(mode, mode), "info")
+
     def _on_preselect_toggle(self):
         on = bool(self.preselect_var.get())
         self.lib.state["preselect_mode"] = on
@@ -3355,7 +3447,10 @@ class SoundBoardWindow(WheelEditorMixin):
         if not on:
             self._preselected = None
             self._update_pre_label()
-        self._set_status("预选模式：" + ("开（先选中，再按一次语音键播放）" if on else "关"), "info")
+        if not on and (self._dual_key_mode() or self.lib.state.get("wheel_pick_mode") == "release"):
+            self._set_status("预选开关已关，但独立轮盘键/松开选择仍会先选后播", "warn")
+        else:
+            self._set_status("预选模式：" + ("开（先选中，再按一次语音键播放）" if on else "关"), "info")
 
     def _change_ptt_key(self):
         def done(combo):
@@ -3363,6 +3458,7 @@ class SoundBoardWindow(WheelEditorMixin):
             self.lib.state["ptt_key"] = self.ptt_key
             self.lib.save()
             self.ptt_btn.configure(text="语音键：" + pretty_hotkey(self.ptt_key))
+            self._update_wheel_key_labels()
             self._wheel_release()
             self._set_status("语音键已设为 " + pretty_hotkey(self.ptt_key), "ok")
 
@@ -3591,8 +3687,16 @@ class SoundBoardWindow(WheelEditorMixin):
         pages = self._build_wheel_pages()
         preset = self._wheel_active_preset()
         dwell_ms = int(self.lib.state.get("wheel_dwell_ms", 900) or 900)
+        pick_mode = self.lib.state.get("wheel_pick_mode", "dwell")
+        wheel_combo = self._wheel_key_combo()
+        if pick_mode == "keyboard":
+            hint = "数字键 1-8 选择"
+        elif pick_mode == "release":
+            hint = pretty_hotkey(wheel_combo) + " 松开选择"
+        else:
+            hint = pretty_hotkey(wheel_combo)
         style = self._wheel_style(preset)
-        self.overlay.show(pages, hint=pretty_hotkey(self.ptt_key), dwell_ms=dwell_ms,
+        self.overlay.show(pages, hint=hint, dwell_ms=dwell_ms,
                           style=style, picker=False,
                           title=(preset.get("name") or "神人讯音"))
         # 独立音源栏：物理麦居中，程序分列两侧；不占用转盘扇区
@@ -3602,6 +3706,13 @@ class SoundBoardWindow(WheelEditorMixin):
         self.dock.show(self._wheel_dock_items, style, wheel_center=self.overlay.center,
                        wheel_radius=250.0 * (float(self.overlay.size) / 520.0))
         self._aim_reset()
+        if pick_mode == "keyboard" and self.overlay is not None:
+            try:
+                self.overlay.set_aim(None, None)
+                self.dock.set_hover(None)
+                self.overlay.set_hover(None)
+            except Exception:
+                pass
         self.wheel_open = True
         self._wheel_open_time = time.time()
         self._wheel_hover = None
@@ -3631,7 +3742,7 @@ class SoundBoardWindow(WheelEditorMixin):
         self._wheel_hover = None
         self._dock_hover = None
         self._wheel_hover_key = None
-        if kind in ("clip", "media") and self.lib.state.get("preselect_mode"):
+        if kind in ("clip", "media") and self._use_preselection():
             self._preselected = dict(it)
             self._update_pre_label()
             self._set_status("已预选：%s · 再按一次语音键播放（按停止键可取消）" % it.get("label", ""), "ok")
@@ -3652,7 +3763,7 @@ class SoundBoardWindow(WheelEditorMixin):
         self._wheel_hover = None
         self._dock_hover = None
         self._wheel_hover_key = None
-        if self.lib.state.get("preselect_mode"):
+        if self._use_preselection():
             self._preselected = it
             self._update_pre_label()
             self._set_status("已预选：%s · 再按一次语音键使用（按停止键可取消）"
@@ -3694,7 +3805,7 @@ class SoundBoardWindow(WheelEditorMixin):
             self._wheel_clip_sid = None
         if self._media_state:
             self._stop_media_broadcast()
-        if self.lib.state.get("preselect_mode") and self._preselected:
+        if self._use_preselection() and self._preselected:
             self._set_status("已预选：%s · 再按一次语音键播放（停止键可取消）" % self._preselected.get("label", ""), "ok")
 
     def _touch_media_yield(self):
@@ -3801,6 +3912,49 @@ class SoundBoardWindow(WheelEditorMixin):
         if st:
             self._set_status("已停止转播「%s」，输出已恢复" % st.get("name", ""), "info")
 
+    def _wheel_hover_now(self):
+        """Return (wheel_hover, dock_hover) for the current pointer position."""
+        if not self.wheel_open or self.overlay is None:
+            return None, None
+        if self.lib.state.get("wheel_pick_mode", "dwell") == "keyboard":
+            return None, None
+        now = time.time()
+        if now - getattr(self, "_wheel_open_time", 0.0) < getattr(self, "_wheel_arm_delay", 0.35):
+            return None, None
+        aim = self._aim_poll()
+        if aim is None:
+            return None, None
+        dock_hov = None
+        if self.dock is not None and self.dock.visible:
+            dock_hov = self.dock.item_at(aim[0], aim[1])
+        if dock_hov is not None:
+            return None, dock_hov
+        items = self.overlay.slices()
+        hov = self.overlay.item_at(aim[0], aim[1]) if items else None
+        return hov, None
+
+    def _wheel_select_release(self):
+        """Release-to-select: choose whatever is hovered when the wheel key is released."""
+        if not self.wheel_open or self.overlay is None:
+            return
+        if self.lib.state.get("wheel_pick_mode", "dwell") != "release":
+            return
+        hov, dock_hov = self._wheel_hover_now()
+        if dock_hov is not None:
+            self._wheel_select_dock(dock_hov)
+        elif hov is not None:
+            self._wheel_select(hov)
+
+    def _trigger_preselected(self):
+        if not self._preselected:
+            return False
+        it = self._preselected
+        self._preselected = None
+        self._update_pre_label()
+        self._wheel_consumed = True
+        self._trigger_item(it)
+        return True
+
     def _ptt_tick(self):
         if self._closing:
             return
@@ -3812,22 +3966,41 @@ class SoundBoardWindow(WheelEditorMixin):
                 except Exception:
                     pass
                 return
-            down = self._key_down(self.ptt_key) if self.wheel_on.get() else False
-            if down and not self._ptt_prev_down:
-                self._wheel_consumed = False
-                if self.lib.state.get("preselect_mode") and self._preselected:
-                    it = self._preselected
-                    self._preselected = None
-                    self._update_pre_label()
-                    self._wheel_consumed = True
-                    self._trigger_item(it)
-                else:
+            wheel_on = bool(self.wheel_on.get())
+            wheel_down = self._key_down(self._wheel_key_combo()) if wheel_on else False
+            voice_down = self._key_down(self.ptt_key) if wheel_on else False
+            dual = self._dual_key_mode()
+            if not dual:
+                down = wheel_down
+                if down and not self._ptt_prev_down:
+                    self._wheel_consumed = False
+                    if not (self._use_preselection() and self._trigger_preselected()):
+                        self._wheel_open()
+                elif not down and self._ptt_prev_down:
+                    if self.wheel_open and self.lib.state.get("wheel_pick_mode") == "release":
+                        self._wheel_select_release()
+                    self._wheel_release()
+                self._ptt_prev_down = down
+            else:
+                if wheel_down and not self._wheel_prev_down:
+                    self._wheel_consumed = False
                     self._wheel_open()
-            elif not down and self._ptt_prev_down:
-                self._wheel_release()
-            self._ptt_prev_down = down
-            if down and not self._wheel_consumed and self.wheel_open and self.overlay is not None:
-                # 数字键 1-8（上升沿）
+                elif not wheel_down and self._wheel_prev_down:
+                    if self.wheel_open and self.lib.state.get("wheel_pick_mode") == "release":
+                        self._wheel_select_release()
+                    self._wheel_release()
+                if voice_down and not self._voice_prev_down:
+                    if not self._trigger_preselected():
+                        self._set_status("还没有预选语音：先按轮盘键选择", "info")
+                elif not voice_down and self._voice_prev_down:
+                    if self._wheel_clip_sid or self._media_state:
+                        self._wheel_release()
+                self._wheel_prev_down = wheel_down
+                self._voice_prev_down = voice_down
+                self._ptt_prev_down = wheel_down
+
+            if wheel_down and not self._wheel_consumed and self.wheel_open and self.overlay is not None:
+                # 数字键 1-8（上升沿）；键盘选盘模式也走这里
                 n_slices = len(self.overlay.slices()) if self.overlay is not None else 0
                 for i in range(1, min(9, n_slices) + 1):
                     vk = KEY_VK[str(i)]
@@ -3837,41 +4010,35 @@ class SoundBoardWindow(WheelEditorMixin):
                         break
                     self._wheel_prev_num[i] = cur
                 if self.wheel_open:
-                    now = time.time()
-                    aim = self._aim_poll()
-                    hov = None
-                    dock_hov = None
-                    # 打开后先给 0.35 秒看清转盘内容，期间不接受悬停选择
-                    if now - getattr(self, "_wheel_open_time", 0.0) >= getattr(self, "_wheel_arm_delay", 0.35):
-                        if aim is not None:
-                            if self.dock is not None and self.dock.visible:
-                                dock_hov = self.dock.item_at(aim[0], aim[1])
-                            if dock_hov is None:
-                                items = self.overlay.slices()
-                                n = len(items)
-                                if n > 0:
-                                    hov = self.overlay.item_at(aim[0], aim[1])
-                    key = (hov, dock_hov)
-                    if key != getattr(self, "_wheel_hover_key", None):
-                        self._wheel_hover = hov
-                        self._dock_hover = dock_hov
-                        self._wheel_hover_key = key
-                        self._wheel_dwell_start = now if (hov is not None or dock_hov is not None) else 0.0
-                        self.overlay.set_hover(hov)
-                        if self.dock is not None:
-                            self.dock.set_hover(dock_hov)
+                    pick_mode = self.lib.state.get("wheel_pick_mode", "dwell")
+                    if pick_mode == "keyboard":
                         self.overlay.set_progress(0.0)
-                    elif hov is not None or dock_hov is not None:
-                        dwell_s = max(0.05, float(self.lib.state.get("wheel_dwell_ms", 900) or 900) / 1000.0)
-                        frac = min(1.0, (now - self._wheel_dwell_start) / dwell_s)
-                        self.overlay.set_progress(frac)
-                        if frac >= 1.0:
-                            if dock_hov is not None:
-                                self._wheel_select_dock(dock_hov)
-                            else:
-                                self._wheel_select(hov)
                     else:
-                        self.overlay.set_progress(0.0)
+                        now = time.time()
+                        hov, dock_hov = self._wheel_hover_now()
+                        key = (hov, dock_hov)
+                        if key != getattr(self, "_wheel_hover_key", None):
+                            self._wheel_hover = hov
+                            self._dock_hover = dock_hov
+                            self._wheel_hover_key = key
+                            self._wheel_dwell_start = now if (hov is not None or dock_hov is not None) else 0.0
+                            self.overlay.set_hover(hov)
+                            if self.dock is not None:
+                                self.dock.set_hover(dock_hov)
+                            self.overlay.set_progress(0.0)
+                        elif pick_mode == "release":
+                            self.overlay.set_progress(0.0)
+                        elif hov is not None or dock_hov is not None:
+                            dwell_s = max(0.05, float(self.lib.state.get("wheel_dwell_ms", 900) or 900) / 1000.0)
+                            frac = min(1.0, (now - self._wheel_dwell_start) / dwell_s)
+                            self.overlay.set_progress(frac)
+                            if frac >= 1.0:
+                                if dock_hov is not None:
+                                    self._wheel_select_dock(dock_hov)
+                                else:
+                                    self._wheel_select(hov)
+                        else:
+                            self.overlay.set_progress(0.0)
             if self._media_state and time.time() - self._last_media_flag > 1.0:
                 self._touch_media_yield()
         except Exception:
@@ -4341,6 +4508,8 @@ class SoundBoardWindow(WheelEditorMixin):
         sounds = self.lib.list_files()
         stop_hk = self.lib.state.get("stop_hotkey") or DEFAULT_STOP_HOTKEY
         sound_hk_on = bool(self.lib.state.get("sound_hotkeys_on", True))
+        wheel_open_hk = (self.wheel_open_key
+                         if (self.wheel_open_key and self.wheel_open_key != self.ptt_key) else "")
         used = {}
         errors = []
         bindings = []
@@ -4352,7 +4521,7 @@ class SoundBoardWindow(WheelEditorMixin):
                 if parse_hotkey(hk) is None:
                     errors.append("%s：无效快捷键 %s" % (snd.get("name"), hk))
                     continue
-                if hk in used or hk == stop_hk:
+                if hk in used or hk == stop_hk or hk == wheel_open_hk:
                     errors.append("%s：快捷键 %s 冲突" % (snd.get("name"), pretty_hotkey(hk)))
                     continue
                 used[hk] = snd["id"]
@@ -4365,6 +4534,7 @@ class SoundBoardWindow(WheelEditorMixin):
             if parse_hotkey(switch_hk) is None:
                 errors.append("切换转盘：无效快捷键 %s" % switch_hk)
             elif (switch_hk in used or switch_hk == stop_hk or switch_hk == self.ptt_key
+                  or switch_hk == wheel_open_hk
                   or switch_hk == (self.lib.state.get("replay_hotkey") or "__________")):
                 errors.append("切换转盘：快捷键 %s 冲突" % pretty_hotkey(switch_hk))
             else:
@@ -4374,7 +4544,8 @@ class SoundBoardWindow(WheelEditorMixin):
         if replay_hk:
             if parse_hotkey(replay_hk) is None:
                 errors.append("重播上次：无效快捷键 %s" % replay_hk)
-            elif replay_hk in used or replay_hk == stop_hk or replay_hk == self.ptt_key:
+            elif (replay_hk in used or replay_hk == stop_hk or replay_hk == self.ptt_key
+                  or replay_hk == wheel_open_hk):
                 errors.append("重播上次：快捷键 %s 冲突" % pretty_hotkey(replay_hk))
             else:
                 used[replay_hk] = "replay"

@@ -49,6 +49,8 @@ class SoundLibrary:
             "wheel_on": False,         # 按住语音键是否弹出转盘
             "sound_hotkeys_on": True,  # 语音包全局快捷键总开关（关闭后仍可用转盘/停止键）
             "ptt_key": "k",            # 游戏的语音快捷键（默认 K）
+            "wheel_open_key": "",      # 可选：单独的轮盘键；空 = 与语音键相同
+            "wheel_pick_mode": "dwell",  # dwell=悬停 / release=松开选择 / keyboard=键盘数字键
             "wheel_dwell_ms": 900,     # 鼠标悬停多久自动选择（默认 0.9 秒，足够看清）
             "wheel_relative_sensitivity": 0.55,  # 全屏游戏里相对鼠标移动 -> 转盘指针的灵敏度
             "wheel_size": 520,         # 所有转盘（含切换转盘选择器）共用的显示尺寸
@@ -127,6 +129,10 @@ class SoundLibrary:
             "wheel_on": bool(data.get("wheel_on", False)),
             "sound_hotkeys_on": bool(data.get("sound_hotkeys_on", True)),
             "ptt_key": normalize_hotkey(data.get("ptt_key") or "") or "k",
+            "wheel_open_key": normalize_hotkey(data.get("wheel_open_key") or ""),
+            "wheel_pick_mode": (str(data.get("wheel_pick_mode") or "dwell")
+                                if str(data.get("wheel_pick_mode") or "dwell") in
+                                ("dwell", "release", "keyboard") else "dwell"),
             "wheel_dwell_ms": max(300, min(3000, int(float(data.get("wheel_dwell_ms", 900) or 900)))),
             "wheel_relative_sensitivity": max(0.10, min(2.0, float(data.get("wheel_relative_sensitivity", 0.55) or 0.55))),
             "wheel_size": 520,
@@ -289,4 +295,3 @@ class SoundLibrary:
             self.state["sounds"].append(snd)
             self.save()
         return dict(snd)
-
