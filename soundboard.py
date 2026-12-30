@@ -4133,25 +4133,32 @@ class SoundBoardWindow(WheelEditorMixin):
                 for i in range(0, n, step):
                     seg = mono[i:i + step]
                     try:
-                        pk = abs(seg)
-                        pk = pk.max() if hasattr(pk, "max") else max(pk)
-                        peak = float(pk) / 32768.0
+                        # RMS（能量）比峰值更能反映响度变化：压缩过的响音频
+                        # 每段峰值都贴着满幅，用峰值会把所有柱子顶成矩形。
+                        seg2 = seg.astype("float64")
+                        rms = float((seg2 * seg2).mean() ** 0.5) / 32768.0
                     except Exception:
                         try:
-                            peak = max(abs(int(x)) for x in seg) / 32768.0
+                            pk = max(abs(int(x)) for x in seg) / 32768.0
+                            rms = pk * 0.6
                         except Exception:
-                            peak = 0.0
-                    vals.append(peak)
+                            rms = 0.0
+                    vals.append(rms)
                     if len(vals) >= points:
                         break
         except Exception:
             vals = []
         if vals:
-            mx = max(vals)
-            if mx > 1e-5:
-                env = [min(1.0, (v / mx) ** 0.55) for v in vals]
-            else:
-                env = [0.0] * len(vals)
+            s = sorted(vals)
+            lo = s[int(len(s) * 0.08)]
+            hi = s[min(len(s) - 1, int(len(s) * 0.96))]
+            if hi <= lo + 1e-9:
+                hi = max(vals)
+            span = max(hi - lo, 1e-9)
+            env = []
+            for v in vals:
+                x = max(0.0, min(1.0, (v - lo) / span))
+                env.append(x ** 0.85)
         else:
             env = []
         if len(cache) > 32:
