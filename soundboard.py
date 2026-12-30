@@ -1948,7 +1948,6 @@ class SoundBoardWindow(WheelEditorMixin):
         self._last_clip_sid = None
         self._glow_job = None
         self._glow_phase = 0.0
-        self._wave_env_cache = {}
         self._preview_sid = None
         self._preview_t0 = 0.0
         self._preview_dur = 0.0
@@ -2098,7 +2097,7 @@ class SoundBoardWindow(WheelEditorMixin):
         self.side_wave = LiveWave(
             side, _palette, width=208, height=260,
             active_fn=lambda: bool(getattr(self, "_playing", None)),
-            wave_fn=self._wave_state)
+            wave_fn=self._wave_scope)
         self.side_wave.pack(fill="both", expand=True)
 
         # 使用引导入口（随时可重看）
@@ -4104,96 +4103,69 @@ class SoundBoardWindow(WheelEditorMixin):
             pass
 
     # ---------- 语音包搜索 / 收藏 / 最近 ----------
-    def _wave_envelope(self, sid, points=480):
-        """Lazily sample a 0..1 peak envelope for a clip (cached per sound)."""
-        cache = getattr(self, "_wave_env_cache", None)
-        if cache is None:
-            cache = self._wave_env_cache = {}
-        env = cache.get(sid)
-        if env is not None:
-            return env
-        pcm = None
-        try:
-            with self._pcm_lock:
-                pcm = self._pcm.get(sid)
-        except Exception:
-            try:
-                pcm = self._pcm.get(sid)
-            except Exception:
-                pcm = None
-        vals = []
-        try:
-            n = len(pcm) if pcm is not None else 0
-            if n > 0:
-                try:
-                    mono = pcm[:, 0] if getattr(pcm, "ndim", 1) > 1 else pcm
-                except Exception:
-                    mono = pcm
-                step = max(1, n // int(points))
-                for i in range(0, n, step):
-                    seg = mono[i:i + step]
-                    try:
-                        # RMS（能量）比峰值更能反映响度变化：压缩过的响音频
-                        # 每段峰值都贴着满幅，用峰值会把所有柱子顶成矩形。
-                        seg2 = seg.astype("float64")
-                        rms = float((seg2 * seg2).mean() ** 0.5) / 32768.0
-                    except Exception:
-                        try:
-                            pk = max(abs(int(x)) for x in seg) / 32768.0
-                            rms = pk * 0.6
-                        except Exception:
-                            rms = 0.0
-                    vals.append(rms)
-                    if len(vals) >= points:
-                        break
-        except Exception:
-            vals = []
-        if vals:
-            s = sorted(vals)
-            lo = s[int(len(s) * 0.08)]
-            hi = s[min(len(s) - 1, int(len(s) * 0.96))]
-            if hi <= lo + 1e-9:
-                hi = max(vals)
-            span = max(hi - lo, 1e-9)
-            env = []
-            for v in vals:
-                x = max(0.0, min(1.0, (v - lo) / span))
-                env.append(x ** 0.85)
-        else:
-            env = []
-        if len(cache) > 32:
-            cache.clear()
-        cache[sid] = env
-        return env
-
-    def _wave_state(self):
-        """(envelope, progress) for the sidebar waveform; idle returns (None, None)."""
+    def _wave_scope(self, points=150):
+        """实时示波器数据：返回 (左声道采样, 右声道采样)，取最近约 45ms（-1..1）。"""
         try:
             sid = getattr(self, "_playing", None)
             if sid:
-                env = self._wave_envelope(sid)
-                if env:
-                    total = 0
-                    frames = 0
+                with self._pcm_lock:
+                    pcm = self._pcm.get(sid)
+                if pcm is not None:
                     try:
-                        frames, total = self.player.progress()
+                        frames, _total = self.player.progress()
                     except Exception:
-                        total = 0
-                    prog = (float(frames) / float(total)) if total else 0.0
-                    return env, max(0.0, min(1.0, prog))
+                        frames = 0
+                    data = self._scope_from_pcm(pcm, frames, points)
+                    if data is not None:
+                        return data
             psid = getattr(self, "_preview_sid", None)
             dur = float(getattr(self, "_preview_dur", 0.0) or 0.0)
             if psid and dur > 0.0:
                 elapsed = time.time() - float(getattr(self, "_preview_t0", 0.0) or 0.0)
                 if 0.0 <= elapsed <= dur + 0.25:
-                    env = self._wave_envelope(psid)
-                    if env:
-                        return env, max(0.0, min(1.0, elapsed / dur))
+                    with self._pcm_lock:
+                        pcm = self._pcm.get(psid)
+                    if pcm is not None:
+                        data = self._scope_from_pcm(pcm, elapsed * float(RATE), points)
+                        if data is not None:
+                            return data
                 else:
                     self._preview_sid = None
         except Exception:
             pass
-        return None, None
+        return None
+
+    def _scope_from_pcm(self, pcm, frames, points=150):
+        """取播放头附近最近约 45ms 的真实采样，按声道返回 -1..1 的列表。"""
+        try:
+            n = len(pcm)
+            if n < 16:
+                return None
+            end = max(0, min(n, int(frames)))
+            start = max(0, end - int(float(RATE) * 0.045))
+            if end - start < 16:
+                return None
+            seg = pcm[start:end]
+            if getattr(seg, "ndim", 1) > 1:
+                left = seg[:, 0]
+                right = seg[:, 1] if seg.shape[1] > 1 else left
+            else:
+                left = right = seg
+            step = max(1, len(left) // int(points))
+            count = int(points)
+            lseq = left[::step][:count]
+            rseq = right[::step][:count]
+            if hasattr(lseq, "astype"):
+                lvals = (lseq.astype("float64") / 32768.0).tolist()
+                rvals = (rseq.astype("float64") / 32768.0).tolist()
+            else:
+                lvals = [float(v) / 32768.0 for v in lseq]
+                rvals = [float(v) / 32768.0 for v in rseq]
+            if not lvals or not rvals:
+                return None
+            return lvals, rvals
+        except Exception:
+            return None
 
     def _wheel_membership_colors(self):
         """Return {sound_id: highlight_color} for sounds placed in any wheel."""
@@ -4577,10 +4549,6 @@ class SoundBoardWindow(WheelEditorMixin):
             if err is None and pcm is not None:
                 self._pcm[sid] = pcm
                 self._decode_errors.pop(sid, None)
-                try:
-                    self._wave_env_cache.pop(sid, None)
-                except Exception:
-                    pass
             elif err:
                 self._decode_errors[sid] = err
         self._ui_q.put(("decode", sid, err))
@@ -4617,10 +4585,6 @@ class SoundBoardWindow(WheelEditorMixin):
             raise RuntimeError(str(exc))
         with self._pcm_lock:
             self._pcm[sid] = pcm
-        try:
-            self._wave_env_cache.pop(sid, None)
-        except Exception:
-            pass
         return pcm
 
     def _preview_sound(self, sid, gain_override=None):
@@ -5042,10 +5006,6 @@ class SoundBoardWindow(WheelEditorMixin):
             self._pcm.pop(sid, None)
             self._futures.pop(sid, None)
             self._decode_errors.pop(sid, None)
-            try:
-                self._wave_env_cache.pop(sid, None)
-            except Exception:
-                pass
         if self._playing == sid:
             self.player.stop()
         self._rebuild_grid()

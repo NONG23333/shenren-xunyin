@@ -5,7 +5,7 @@ Usage:
     python build_dist.py
 Outputs:
     dist/神人讯音/神人讯音.exe
-    <parent>/分发/神人讯音_v49_win64.zip
+    <parent>/分发/神人讯音_v50_win64.zip
 """
 import hashlib
 import os
@@ -19,7 +19,7 @@ NAME = "神人讯音"
 DIST = os.path.join(V2, "dist")
 APP_DIR = os.path.join(DIST, NAME)
 OUT_DIR = os.path.join(os.path.dirname(V2), "分发")
-ZIP_PATH = os.path.join(OUT_DIR, "神人讯音_v49_win64.zip")
+ZIP_PATH = os.path.join(OUT_DIR, "神人讯音_v50_win64.zip")
 
 
 def log(msg):

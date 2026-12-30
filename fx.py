@@ -88,17 +88,18 @@ def make_glass_bg(w, h, palette):
 
 
 class LiveWave(tk.Canvas):
-    """Audio-reactive mini waveform for the sidebar.
+    """Audio-reactive sidebar waveform.
 
-    ``wave_fn`` returns ``(envelope, progress)``: envelope is a list of 0..1
-    peak values for the clip being played and progress is 0..1 (or None).
-    With no source playing, a gentle ambient pattern is drawn.  Only the
-    rectangle coordinates and fills are updated per tick; the background
-    image is rebuilt only on resize.
+    While a clip plays, ``wave_fn`` returns the most recent samples of the
+    left and right channels (about 45 ms, values -1..1).  They are drawn as a
+    live oscilloscope trace, so the shape changes with the sound being played
+    instead of scrolling the whole clip.  With nothing playing, a gentle
+    ambient bar pattern is shown.  Only a few canvas items are updated per
+    tick; the background image is rebuilt only on resize.
     """
 
     def __init__(self, parent, palette, width=208, height=300, active_fn=None,
-                 wave_fn=None, interval=85, bars=34, **kw):
+                 wave_fn=None, interval=75, bars=34, **kw):
         super().__init__(parent, width=int(width), height=int(height),
                          bg=palette.get("bg", "#0b0d12"), highlightthickness=0, bd=0,
                          takefocus=0, **kw)
@@ -115,6 +116,8 @@ class LiveWave(tk.Canvas):
         self._resize_job = None
         self._photo = None
         self._bars = []
+        self._lines = []
+        self._scope = False
         self._bg_item = None
         self._palette_rgb = (
             _rgb(self._palette.get("on"), (124, 92, 255)),
@@ -131,7 +134,7 @@ class LiveWave(tk.Canvas):
         except Exception:
             return
         self._render_bg()
-        self._build_bars()
+        self._build_items()
         self._tick()
 
     def _render_bg(self):
@@ -157,12 +160,14 @@ class LiveWave(tk.Canvas):
         except Exception:
             pass
 
-    def _build_bars(self):
+    def _build_items(self):
         try:
             self.delete("wave")
         except Exception:
             return
         self._bars = []
+        self._lines = []
+        self._scope = False
         w, h = max(20, self._cw), max(20, self._ch)
         cy = h * 0.52
         axis_col = _rgb(self._palette.get("line"), (46, 70, 96))
@@ -183,6 +188,14 @@ class LiveWave(tk.Canvas):
             except Exception:
                 continue
             self._bars.append(item)
+        for idx in range(2):
+            try:
+                line = self.create_line(
+                    0, cy, 1, cy, fill="#ffffff", width=(2 if idx == 0 else 1),
+                    smooth=False, state="hidden", tags=("wave", "wavescope"))
+            except Exception:
+                line = None
+            self._lines.append(line)
 
     def _on_configure(self, event):
         if event.width < 20 or event.height < 20:
@@ -203,7 +216,7 @@ class LiveWave(tk.Canvas):
         except Exception:
             return
         self._render_bg()
-        self._build_bars()
+        self._build_items()
         self._update_wave()
 
     def _active(self):
@@ -215,63 +228,94 @@ class LiveWave(tk.Canvas):
     def _wave_data(self):
         try:
             if self._wave_fn is not None:
-                env, prog = self._wave_fn()
-                return env or [], prog
+                data = self._wave_fn()
+                if data:
+                    return data
         except Exception:
             pass
-        return [], None
+        return None
+
+    def _set_scope(self, on):
+        if on == self._scope:
+            return
+        self._scope = on
+        try:
+            for item in self._bars:
+                self.itemconfigure(item, state=("hidden" if on else "normal"))
+            for item in self._lines:
+                self.itemconfigure(item, state=("normal" if on else "hidden"))
+        except Exception:
+            pass
 
     def _update_wave(self):
-        if not self._bars:
-            return
         W, H = max(20, self._cw), max(20, self._ch)
         cy = H * 0.52
         max_half = max(36.0, min(H * 0.30, 180.0))
-        env, prog = self._wave_data()
-        use_env = bool(env) and prog is not None
-        active = use_env
-        if not active:
-            try:
-                active = bool(self._active_fn and self._active_fn())
-            except Exception:
-                active = False
         c1, c2 = self._palette_rgb
+        data = self._wave_data()
+        self._set_scope(bool(data))
+        if data:
+            self._draw_scope(data, W, cy, max_half, c1, c2)
+            return
+        if not self._bars:
+            return
+        active = self._active()
         n = len(self._bars)
         pad = 14.0
         slot = max(2.0, (W - 2.0 * pad) / float(n))
         bw = max(2.0, slot * 0.52)
-        if use_env:
-            m = len(env)
-            pos = max(0.0, min(1.0, float(prog))) * (m - 1)
-            step = max(0.5, m / float(n * 6))
-            half = step * (n - 1) / 2.0
         for i, item in enumerate(self._bars):
             x0 = pad + i * slot + (slot - bw) / 2.0
             try:
-                if use_env:
-                    src = pos - half + i * step
-                    if src < 0 or src > m - 1:
-                        v = 0.0
-                    else:
-                        idx = int(src)
-                        frac = src - idx
-                        if idx + 1 < m:
-                            v = env[idx] * (1.0 - frac) + env[idx + 1] * frac
-                        else:
-                            v = env[idx]
-                    half_h = max(1.0, float(v) * max_half)
-                else:
-                    base = 0.5 + 0.5 * math.sin(i * 0.42 + self._phase * 1.15)
-                    ripple = 0.5 + 0.5 * math.sin(i * 0.19 - self._phase * 0.83 + 1.4)
-                    amp = (0.06 + 0.24 * base * ripple) * (1.5 if active else 1.0)
-                    half_h = max(1.0, amp * max_half)
+                base = 0.5 + 0.5 * math.sin(i * 0.42 + self._phase * 1.15)
+                ripple = 0.5 + 0.5 * math.sin(i * 0.19 - self._phase * 0.83 + 1.4)
+                amp = (0.06 + 0.24 * base * ripple) * (1.4 if active else 1.0)
+                half_h = max(1.0, amp * max_half)
                 self.coords(item, x0, cy - half_h, x0 + bw, cy + half_h)
-                k = 0.5 + 0.5 * math.sin(self._phase * 1.0 - i * 0.30)
-                t = (0.12 + 0.78 * k) if use_env else (0.06 + 0.46 * k)
-                col = _mix(c1, c2, max(0.0, min(1.0, t)))
-                if use_env and abs(i - (n - 1) / 2.0) < 1.3:
-                    # 播放位置（中线附近）更亮，作为移动的“播放头”提示
-                    col = _mix(col, (255, 255, 255), 0.36)
+                k = 0.5 + 0.5 * math.sin(self._phase - i * 0.30)
+                col = _mix(c1, c2, max(0.0, min(1.0, 0.06 + 0.46 * k)))
+                self.itemconfigure(item, fill="#%02x%02x%02x" % col)
+            except Exception:
+                pass
+
+    def _draw_scope(self, data, W, cy, max_half, c1, c2):
+        try:
+            left, right = data[0], data[1]
+        except Exception:
+            return
+        peak = 0.0
+        for vals in (left, right):
+            for v in vals:
+                try:
+                    av = abs(float(v))
+                except Exception:
+                    continue
+                if av > peak:
+                    peak = av
+        gain = (0.92 / max(peak, 0.08)) if peak > 1e-4 else 0.0
+        pad = 12.0
+        x0 = pad
+        x1 = max(pad + 1.0, W - pad)
+        for idx, vals in enumerate((left, right)):
+            item = self._lines[idx] if idx < len(self._lines) else None
+            if item is None or not vals:
+                continue
+            m = len(vals)
+            pts = []
+            for j, v in enumerate(vals):
+                x = x0 + (x1 - x0) * (j / float(max(1, m - 1)))
+                try:
+                    y = cy - max(-1.15, min(1.15, float(v) * gain)) * max_half
+                except Exception:
+                    y = cy
+                pts.extend((x, y))
+            try:
+                self.coords(item, *pts)
+                k = 0.5 + 0.5 * math.sin(self._phase * 1.2 + idx * 2.1)
+                if idx == 0:
+                    col = _mix(c1, c2, 0.20 + 0.65 * k)
+                else:
+                    col = _mix(c2, c1, 0.14 + 0.50 * k)
                 self.itemconfigure(item, fill="#%02x%02x%02x" % col)
             except Exception:
                 pass
