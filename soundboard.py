@@ -57,7 +57,7 @@ from wheel_editor import WheelEditorMixin
 from app_constants import (RATE, CHANNELS, BLOCK, AUDIO_EXT, MAX_FILES_PER_IMPORT,
                            DEFAULT_STOP_HOTKEY, RAW_MOUSE_TOKENS, RAW_PULSE_TTL)
 from hotkey_utils import (MOD_ORDER, MOD_VK, KEY_VK, normalize_hotkey,
-                          parse_hotkey, pretty_hotkey, keysym_to_key)
+                          parse_hotkey, pretty_hotkey, keysym_to_key, _MOD_KEYSYM)
 from raw_mouse import RawMouse, RAWINPUTDEVICE, RAWINPUTHEADER, RAWMOUSE
 from sound_library import SoundLibrary
 from library_filter import filter_sounds
@@ -1737,7 +1737,7 @@ class SourceDockOverlay:
 # ────────────────────────── 音效库 / 配置 ──────────────────────────
 # ────────────────────────── 快捷键录制对话框 ──────────────────────────
 class HotkeyCaptureDialog(tk.Toplevel):
-    def __init__(self, parent, current, on_done, on_cancel, height=110):
+    def __init__(self, parent, current, on_done, on_cancel, height=130):
         super().__init__(parent, bg=CARD)
         self.title("录制快捷键")
         self.resizable(False, False)
@@ -1748,7 +1748,7 @@ class HotkeyCaptureDialog(tk.Toplevel):
         self._prev_mouse = _pressed_mouse_buttons()
         self._poll_job = None
         self._grab_job = None
-        w = 320
+        w = 440
         x = parent.winfo_rootx() + max(0, (parent.winfo_width() - w) // 2)
         y = parent.winfo_rooty() + 90
         self.geometry("%dx%d+%d+%d" % (w, height, x, y))
@@ -1757,8 +1757,9 @@ class HotkeyCaptureDialog(tk.Toplevel):
                             font=("Microsoft YaHei UI", 11, "bold"))
         self.lbl.pack(pady=(14, 2))
         self.sub = tk.Label(self, text="例如 F8、Ctrl+Alt+1、Num 1，也可以直接按鼠标侧键 / 中键；Esc 取消",
-                            bg=CARD, fg=MUTED, font=("Microsoft YaHei UI", 8))
-        self.sub.pack()
+                            bg=CARD, fg=MUTED, font=("Microsoft YaHei UI", 8),
+                            wraplength=400, justify="center")
+        self.sub.pack(padx=14)
         self.combo_lbl = tk.Label(self, text="", bg=CARD, fg=OK_C,
                                   font=("Microsoft YaHei UI", 13, "bold"))
         self.combo_lbl.pack(pady=(6, 8))
