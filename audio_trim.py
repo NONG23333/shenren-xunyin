@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Simple audio trim dialog (waveform + start/end handles + preview)."""
 import tkinter as tk
+import time
 
 import numpy as np
 
@@ -32,7 +33,7 @@ class AudioTrimDialog(tk.Toplevel):
         self.title("剪辑音频 · 神人讯音")
         self.resizable(False, False)
         self.configure(highlightthickness=1, highlightbackground=ON)
-        w, h = 720, 500
+        w, h = 720, 524
         try:
             x = board.win.winfo_rootx() + max(0, (board.win.winfo_width() - w) // 2)
             y = board.win.winfo_rooty() + 60
@@ -53,6 +54,13 @@ class AudioTrimDialog(tk.Toplevel):
         self.end = self.total
         self._drag = None
         self._playing = False
+        self._play_from = 0
+        self._playhead = 0
+        self._play_started = 0.0
+        self._tick_job = None
+        self._prog_scrub = False
+        self._last_restart = 0.0
+        self._playhead_item = None
 
         tk.Label(self, text="剪辑「%s」" % (snd.get("name") or "语音"), bg=CARD, fg=TEXT,
                  font=("Microsoft YaHei UI", 13, "bold"), anchor="w").pack(
@@ -76,6 +84,20 @@ class AudioTrimDialog(tk.Toplevel):
         self.canvas.bind("<ButtonPress-1>", self._on_press)
         self.canvas.bind("<B1-Motion>", self._on_motion)
         self.canvas.bind("<ButtonRelease-1>", self._on_release)
+
+        # 试听进度条（只覆盖当前选区；可拖动跳转并立即试听）
+        prow = tk.Frame(self, bg=CARD)
+        prow.pack(fill="x", padx=18, pady=(0, 6))
+        self.progress_canvas = tk.Canvas(prow, width=560, height=22, bg=CARD,
+                                         highlightthickness=0, bd=0, cursor="hand2")
+        self.progress_canvas.pack(side="left", fill="x", expand=True)
+        self.progress_canvas.bind("<ButtonPress-1>", self._on_prog_press)
+        self.progress_canvas.bind("<B1-Motion>", self._on_prog_motion)
+        self.progress_canvas.bind("<ButtonRelease-1>", self._on_prog_release)
+        self.progress_canvas.bind("<Configure>", lambda e: self._draw_progress())
+        self.progress_time = tk.Label(prow, text="0:00.0 / 0:00.0", bg=CARD, fg=MUTED,
+                                      font=("Microsoft YaHei UI", 8), width=16, anchor="e")
+        self.progress_time.pack(side="left", padx=(8, 0))
 
         self.range_lbl = tk.Label(self, text="", bg=CARD, fg=SUB,
                                   font=("Microsoft YaHei UI", 9), anchor="w")
@@ -179,12 +201,187 @@ class AudioTrimDialog(tk.Toplevel):
             cv.create_line(x, 0, x, H, fill="#ffffff", width=2)
             cv.create_rectangle(x - 5, 4, x + 5, 24, fill=ON, outline="#ffffff", width=1)
             cv.create_text(x, 44, text=label, fill="#ffffff", font=("Microsoft YaHei UI", 8, "bold"))
+        # playhead (updated by the preview timer without redrawing the waveform)
+        px = int(W * max(0, min(self._playhead, self.total)) / self.total)
+        self._playhead_item = cv.create_line(px, 0, px, H, fill="#ffd166", width=2,
+                                             dash=(5, 3))
         cv.create_text(W - 10, 14, text="%.2f 秒" % (self.total / float(RATE)), anchor="e",
                        fill=MUTED, font=("Microsoft YaHei UI", 8))
         self.range_lbl.configure(
             text="起始 %.2f 秒  ·  结束 %.2f 秒  ·  保留 %.2f 秒（原长 %.2f 秒）" % (
                 self.start / float(RATE), self.end / float(RATE),
                 (self.end - self.start) / float(RATE), self.total / float(RATE)))
+        self._draw_progress()
+
+    @staticmethod
+    def _fmt_pos(seconds):
+        try:
+            seconds = max(0.0, float(seconds))
+        except Exception:
+            seconds = 0.0
+        minutes = int(seconds) // 60
+        return "%d:%04.1f" % (minutes, seconds - minutes * 60)
+
+    def _move_playhead(self):
+        if self.total <= 0:
+            return
+        try:
+            cv = self.canvas
+            W, H = int(cv.cget("width")), int(cv.cget("height"))
+            x = int(W * max(0, min(self._playhead, self.total)) / self.total)
+            if self._playhead_item is not None:
+                cv.coords(self._playhead_item, x, 0, x, H)
+                cv.tag_raise(self._playhead_item)
+        except Exception:
+            pass
+
+    def _draw_progress(self):
+        cv = getattr(self, "progress_canvas", None)
+        if cv is None:
+            return
+        try:
+            cv.delete("all")
+            try:
+                w = int(cv.winfo_width())
+            except Exception:
+                w = 0
+            if w <= 1:
+                w = int(cv.cget("width"))
+            x0, x1 = 6, max(7, w - 6)
+            y = 11
+            cv.create_line(x0, y, x1, y, fill=LINE, width=5, capstyle="round")
+            span = max(1, self.end - self.start)
+            ratio = 0.0
+            if span > 0:
+                ratio = max(0.0, min(1.0, (self._playhead - self.start) / float(span)))
+            if ratio > 0:
+                xe = x0 + (x1 - x0) * ratio
+                cv.create_line(x0, y, xe, y, fill=ON, width=5, capstyle="round")
+                cv.create_oval(xe - 5, y - 5, xe + 5, y + 5, fill="#ffffff", outline=ON, width=2)
+            try:
+                self.progress_time.configure(text="%s / %s" % (
+                    self._fmt_pos((self._playhead - self.start) / float(RATE)),
+                    self._fmt_pos(span / float(RATE))))
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _cancel_tick(self):
+        job = getattr(self, "_tick_job", None)
+        self._tick_job = None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+
+    def _schedule_tick(self):
+        if getattr(self, "_tick_job", None) is None:
+            try:
+                self._tick_job = self.after(40, self._tick)
+            except Exception:
+                self._tick_job = None
+
+    def _tick(self):
+        self._tick_job = None
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        if getattr(self, "_playing", False):
+            now = time.monotonic()
+            head = self._play_from + int((now - self._play_started) * RATE)
+            if head >= self.end:
+                head = self.end
+                self._playing = False
+            self._playhead = head
+            self._move_playhead()
+            self._draw_progress()
+        if getattr(self, "_playing", False):
+            self._schedule_tick()
+
+    def _play_audio_from(self, frame):
+        if self.pcm is None or sd is None:
+            self._set_err("没有可用的播放设备")
+            return
+        if self.end <= self.start:
+            self._set_err("选区为空")
+            return
+        frame = max(self.start, min(int(frame), max(self.start, self.end - 1)))
+        try:
+            device = None
+            try:
+                name = self.board.mon_var.get()
+                device = self.board._device_by_name.get(name)
+            except Exception:
+                device = None
+            sd.stop()
+            gain = float(getattr(self.board, "_preview_volume", 1.0))
+            data = self.pcm[frame:self.end].astype(np.float32) * (gain / 32768.0)
+            if len(data) <= 0:
+                return
+            sd.play(data, samplerate=RATE, device=device)
+            self._playing = True
+            self._play_from = frame
+            self._playhead = frame
+            self._play_started = time.monotonic()
+            self._set_err("")
+            self._move_playhead()
+            self._draw_progress()
+            self._schedule_tick()
+        except Exception as exc:
+            self._playing = False
+            self._set_err("试听失败：" + str(exc)[:80])
+
+    def _x_to_sel_frame(self, x):
+        try:
+            w = int(self.progress_canvas.winfo_width())
+        except Exception:
+            w = 0
+        if w <= 1:
+            try:
+                w = int(self.progress_canvas.cget("width"))
+            except Exception:
+                w = 0
+        x0, x1 = 6, max(7, w - 6)
+        ratio = max(0.0, min(1.0, (float(x) - x0) / float(x1 - x0)))
+        return self.start + int(round(ratio * (self.end - self.start)))
+
+    def _scrub_to(self, x, force=False):
+        if self.total <= 0 or self.end <= self.start:
+            return
+        frame = max(self.start, min(self._x_to_sel_frame(x), self.end - 1))
+        now = time.monotonic()
+        if force or not self._playing or (now - self._last_restart) >= 0.08:
+            self._last_restart = now
+            self._play_audio_from(frame)
+        else:
+            # 拖动中的中间帧只移动指示器；下一次节流点再重启音频，避免爆音
+            self._play_from = frame
+            self._playhead = frame
+            self._play_started = now
+            self._move_playhead()
+            self._draw_progress()
+
+    def _on_prog_press(self, event):
+        if self.total <= 0 or self.end <= self.start:
+            return "break"
+        self._prog_scrub = True
+        self._scrub_to(event.x, force=True)
+        return "break"
+
+    def _on_prog_motion(self, event):
+        if getattr(self, "_prog_scrub", False):
+            self._scrub_to(event.x)
+        return "break"
+
+    def _on_prog_release(self, event):
+        if getattr(self, "_prog_scrub", False):
+            self._prog_scrub = False
+            self._scrub_to(event.x, force=True)
+        return "break"
 
     def _x_to_frame(self, x):
         W = int(self.canvas.cget("width"))
@@ -228,6 +425,7 @@ class AudioTrimDialog(tk.Toplevel):
             self.start = max(0, min(f, self.end - int(0.05 * RATE)))
         elif self._drag == "end":
             self.end = min(self.total, max(f, self.start + int(0.05 * RATE)))
+        self._after_range_change()
         self._draw_wave()
 
     def _nudge(self, which, delta):
@@ -237,34 +435,30 @@ class AudioTrimDialog(tk.Toplevel):
             self.start = max(0, min(self.start + delta, self.end - int(0.05 * RATE)))
         else:
             self.end = min(self.total, max(self.end + delta, self.start + int(0.05 * RATE)))
+        self._after_range_change()
         self._draw_wave()
 
     def _reset(self):
         self.start, self.end = 0, self.total
+        self._stop()
+        self._playhead = 0
+        self._move_playhead()
         self._draw_wave()
 
-    def _preview(self):
-        if self.pcm is None or sd is None:
-            self._set_err("没有可用的播放设备")
-            return
-        if self.end <= self.start:
-            self._set_err("选区为空")
-            return
-        try:
-            device = None
+    def _after_range_change(self):
+        """Selection changed: stop preview and keep the playhead inside it."""
+        if getattr(self, "_playing", False):
             try:
-                name = self.board.mon_var.get()
-                device = self.board._device_by_name.get(name)
+                if sd is not None:
+                    sd.stop()
             except Exception:
-                device = None
-            sd.stop()
-            gain = float(getattr(self.board, "_preview_volume", 1.0))
-            data = self.pcm[self.start:self.end].astype(np.float32) * (gain / 32768.0)
-            sd.play(data, samplerate=RATE, device=device)
-            self._playing = True
-            self._set_err("")
-        except Exception as exc:
-            self._set_err("试听失败：" + str(exc)[:80])
+                pass
+        self._playing = False
+        self._playhead = max(self.start, min(getattr(self, "_playhead", self.start), self.end))
+        self._play_from = self._playhead
+
+    def _preview(self):
+        self._play_audio_from(self.start)
 
     def _stop(self):
         if sd is not None:
@@ -273,6 +467,8 @@ class AudioTrimDialog(tk.Toplevel):
             except Exception:
                 pass
         self._playing = False
+        self._prog_scrub = False
+        self._cancel_tick()
 
     def _save(self):
         if self.pcm is None:
@@ -308,6 +504,7 @@ class AudioTrimDialog(tk.Toplevel):
 
     def _close(self):
         self._stop()
+        self._cancel_tick()
         try:
             self.grab_release()
         except Exception:

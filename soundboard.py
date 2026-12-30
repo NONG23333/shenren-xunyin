@@ -508,7 +508,7 @@ class AudioPlayer:
         self._lock = threading.Lock()
         self._shared = {"clip": None, "gain": 1.0, "gen": 0, "id": None,
                         "stopping": False, "stop_gen": -1, "stop_fade_ms": 0,
-                        "send_gain": 1.0, "monitor_gain": 1.0}
+                        "send_gain": 1.0, "monitor_gain": 1.0, "start_frame": 0}
         self._pos = {}          # key -> [gen, pos, fade_left, fade_total]
         self._streams = {}      # key -> sounddevice.OutputStream
         self._devices = {}      # key -> device index
@@ -588,6 +588,7 @@ class AudioPlayer:
                 "id": clip_id,
                 "stopping": False, "stop_gen": -1, "stop_fade_ms": 0,
                 "send_gain": sg, "monitor_gain": mg,
+                "start_frame": 0,
             }
 
     def set_stream_gains(self, send=None, monitor=None):
@@ -615,7 +616,7 @@ class AudioPlayer:
             mg = sh.get("monitor_gain", 1.0)
             self._shared = {"clip": None, "gain": 1.0, "gen": gen + 1, "id": None,
                             "stopping": False, "stop_gen": -1, "stop_fade_ms": 0,
-                            "send_gain": sg, "monitor_gain": mg}
+                            "send_gain": sg, "monitor_gain": mg, "start_frame": 0}
 
     def current_id(self):
         with self._lock:
@@ -638,6 +639,45 @@ class AudioPlayer:
                     break
             return sh["id"] if alive else None
 
+    def progress(self):
+        """Return (frame, total_frames) of the clip currently loaded.
+
+        Positions come from the audio callback counters, so the UI progress
+        bar reflects what is actually being sent to the devices.
+        """
+        with self._lock:
+            sh = self._shared
+            clip = sh.get("clip")
+            if clip is None:
+                return 0, 0
+            total = len(clip)
+            gen = sh["gen"]
+            pos = 0
+            for st in self._pos.values():
+                if st is not None and st[0] == gen:
+                    pos = max(pos, int(st[1]))
+            return max(0, min(pos, total)), total
+
+    def seek(self, frame):
+        """Jump every output stream to ``frame`` inside the current clip."""
+        with self._lock:
+            sh = self._shared
+            clip = sh.get("clip")
+            if clip is None:
+                return
+            total = len(clip)
+            frame = max(0, min(int(frame), max(0, total - 1)))
+            sh["start_frame"] = frame
+            gen = sh["gen"]
+            # A pending fade-out should not continue after a seek.
+            sh["stopping"] = False
+            sh["stop_gen"] = -1
+            for key, st in list(self._pos.items()):
+                if st is not None and st[0] == gen:
+                    st[1] = frame
+                    st[2] = 0
+                    st[3] = 0
+
     def close(self):
         for key in ("monitor", "send"):
             self._close_stream(key)
@@ -655,7 +695,8 @@ class AudioPlayer:
                 mic = self._mic
             pos_state = self._pos.get(key)
             if pos_state is None or pos_state[0] != gen:
-                pos_state = [gen, 0, 0, 0]        # gen, pos, stop-fade-left, stop-fade-total
+                start = max(0, int(sh.get("start_frame", 0) or 0))
+                pos_state = [gen, start, 0, 0]        # gen, pos, stop-fade-left, stop-fade-total
                 self._pos[key] = pos_state
             stopping = bool(sh.get("stopping")) and sh.get("stop_gen") == gen
             if stopping and pos_state[3] == 0:
@@ -2635,6 +2676,25 @@ class SoundBoardWindow(WheelEditorMixin):
         self.status = tk.Label(host, text="就绪", bg=CARD, fg=MUTED, anchor="w", justify="left",
                                font=("Microsoft YaHei UI", 9), wraplength=820)
         self.status.pack(side="left", fill="x", expand=True, padx=(0, 12), pady=10)
+        # 底部播放栏：显示当前播放进度，可点击/拖动跳转
+        self.playbar_box = tk.Frame(host, bg=CARD)
+        self.playbar_box.pack(side="right", padx=(6, 12), pady=8)
+        self.playbar_canvas = tk.Canvas(self.playbar_box, width=220, height=20, bg=CARD,
+                                        highlightthickness=0, bd=0, cursor="hand2")
+        self.playbar_canvas.pack(side="left")
+        self.playbar_time = tk.Label(self.playbar_box, text="0:00 / 0:00", bg=CARD, fg=MUTED,
+                                     font=("Microsoft YaHei UI", 8), width=12, anchor="e")
+        self.playbar_time.pack(side="left", padx=(8, 0))
+        self.playbar_canvas.bind("<ButtonPress-1>", self._on_playbar_press)
+        self.playbar_canvas.bind("<B1-Motion>", self._on_playbar_motion)
+        self.playbar_canvas.bind("<ButtonRelease-1>", self._on_playbar_release)
+        self.playbar_canvas.bind("<Configure>", lambda e: self._draw_playbar())
+        self._playbar_scrubbing = False
+        self._playbar_shown = (0, 0)
+        try:
+            self._draw_playbar()
+        except Exception:
+            pass
 
         # 内容区
         self.tab_body = tk.Frame(main, bg=BG)
@@ -4898,6 +4958,129 @@ class SoundBoardWindow(WheelEditorMixin):
     def _log(self, msg):
         _log(msg)
 
+    @staticmethod
+    def _fmt_time(seconds):
+        try:
+            seconds = max(0.0, float(seconds))
+        except Exception:
+            seconds = 0.0
+        total = int(seconds)
+        return "%d:%02d" % (total // 60, total % 60)
+
+    def _playbar_geometry(self):
+        try:
+            w = int(self.playbar_canvas.winfo_width())
+        except Exception:
+            w = 0
+        if w <= 1:
+            try:
+                w = int(self.playbar_canvas.cget("width"))
+            except Exception:
+                w = 220
+        return max(1, w)
+
+    def _draw_playbar(self):
+        cv = getattr(self, "playbar_canvas", None)
+        if cv is None:
+            return
+        try:
+            cv.delete("all")
+            w = self._playbar_geometry()
+            pos, total = getattr(self, "_playbar_shown", (0, 0))
+            ratio = (float(pos) / total) if total > 0 else 0.0
+            ratio = max(0.0, min(1.0, ratio))
+            x0, x1 = 6, max(7, w - 6)
+            y = 10
+            cv.create_line(x0, y, x1, y, fill=LINE, width=6, capstyle="round")
+            if ratio > 0:
+                xe = x0 + (x1 - x0) * ratio
+                cv.create_line(x0, y, xe, y, fill=ON, width=6, capstyle="round")
+                cv.create_oval(xe - 5, y - 5, xe + 5, y + 5, fill=TEXT, outline=ON, width=2)
+        except Exception:
+            pass
+
+    def _set_playbar(self, pos, total):
+        try:
+            pos = int(pos)
+            total = int(total)
+        except Exception:
+            pos, total = 0, 0
+        if (pos, total) != getattr(self, "_playbar_shown", None):
+            self._playbar_shown = (pos, total)
+            self._draw_playbar()
+        try:
+            cur = pos / float(RATE) if total > 0 else 0.0
+            dur = total / float(RATE) if total > 0 else 0.0
+            self.playbar_time.configure(text="%s / %s" % (self._fmt_time(cur), self._fmt_time(dur)))
+        except Exception:
+            pass
+
+    def _update_playbar(self):
+        if getattr(self, "_playbar_scrubbing", False):
+            return
+        pos, total = 0, 0
+        try:
+            playing = True
+            if hasattr(self.player, "current_id"):
+                playing = self.player.current_id() is not None
+            if playing and hasattr(self.player, "progress"):
+                p = self.player.progress()
+                if p:
+                    pos, total = p
+        except Exception:
+            pos, total = 0, 0
+        self._set_playbar(pos, total)
+
+    def _playbar_frame_at(self, x):
+        try:
+            total = int(getattr(self, "_playbar_shown", (0, 0))[1])
+        except Exception:
+            total = 0
+        if total <= 0:
+            return 0, 0
+        w = self._playbar_geometry()
+        x0, x1 = 6, max(7, w - 6)
+        ratio = max(0.0, min(1.0, (float(x) - x0) / float(x1 - x0)))
+        return int(round(ratio * total)), total
+
+    def _playbar_seek(self, x):
+        frame, total = self._playbar_frame_at(x)
+        if total <= 0:
+            return
+        try:
+            if hasattr(self.player, "seek"):
+                self.player.seek(frame)
+        except Exception:
+            pass
+        self._playbar_shown = (frame, total)
+        self._draw_playbar()
+        try:
+            self.playbar_time.configure(
+                text="%s / %s" % (self._fmt_time(frame / float(RATE)),
+                                  self._fmt_time(total / float(RATE))))
+        except Exception:
+            pass
+
+    def _on_playbar_press(self, event):
+        if getattr(self, "_playbar_shown", (0, 0))[1] <= 0:
+            return "break"
+        self._playbar_scrubbing = True
+        self._playbar_seek(event.x)
+        return "break"
+
+    def _on_playbar_motion(self, event):
+        if not getattr(self, "_playbar_scrubbing", False):
+            return "break"
+        self._playbar_seek(event.x)
+        return "break"
+
+    def _on_playbar_release(self, event):
+        if not getattr(self, "_playbar_scrubbing", False):
+            return "break"
+        self._playbar_seek(event.x)
+        self._playbar_scrubbing = False
+        return "break"
+
     def _poll(self):
         if self._closing:
             return
@@ -4926,6 +5109,7 @@ class SoundBoardWindow(WheelEditorMixin):
                 self._style_tile(old)
             if cur:
                 self._style_tile(cur)
+        self._update_playbar()
         # 解码完成（来自工作线程的消息，只在主线程碰 Tk）
         while True:
             try:
