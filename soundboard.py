@@ -61,6 +61,7 @@ from hotkey_utils import (MOD_ORDER, MOD_VK, KEY_VK, normalize_hotkey,
 from raw_mouse import RawMouse, RAWINPUTDEVICE, RAWINPUTHEADER, RAWMOUSE
 from sound_library import SoundLibrary
 from library_filter import filter_sounds
+from name_cleanup import detect_prefix_groups, detect_duplicate_names, remaining_name
 from fx import LiveWave
 try:
     from PIL import ImageTk as _PILImageTk
@@ -2788,6 +2789,8 @@ class SoundBoardWindow(WheelEditorMixin):
         self.btn_sort = self._btn(search_row, "排序：" + self._sort_short_label(),
                                   self._open_sort_menu, padx=8)
         self.btn_sort.pack(side="left", padx=(6, 0))
+        self.btn_cleanup = self._btn(search_row, "整理", self._open_name_cleanup, padx=8)
+        self.btn_cleanup.pack(side="left", padx=(6, 0))
         self.search_count_lbl = tk.Label(search_row, text="", bg=BG, fg=MUTED,
                                          font=("Microsoft YaHei UI", 8))
         self.search_count_lbl.pack(side="left", padx=(8, 0))
@@ -4485,6 +4488,61 @@ class SoundBoardWindow(WheelEditorMixin):
         self._update_select_bar()
         self._set_status("已移除 %d 个语音包" % removed, "info" if removed else "warn")
 
+    def _remove_sounds_batch(self, ids):
+        """Remove list entries for several sounds; audio files stay on disk."""
+        removed = 0
+        for sid in list(ids or []):
+            try:
+                if not self.lib.remove_sound(sid):
+                    continue
+                with self._pcm_lock:
+                    self._pcm.pop(sid, None)
+                    self._futures.pop(sid, None)
+                    self._decode_errors.pop(sid, None)
+                if self._playing == sid:
+                    try:
+                        self.player.stop()
+                    except Exception:
+                        pass
+                removed += 1
+            except Exception:
+                continue
+        if removed and getattr(self, "_selected_ids", None):
+            self._selected_ids.difference_update(set(ids or []))
+        return removed
+
+    def _batch_rename_sounds(self, changes):
+        """Apply {sound_id: new_name} in one save; returns how many changed."""
+        changed = 0
+        try:
+            with self.lib._lock:
+                by_id = {s.get("id"): s for s in (self.lib.state.get("sounds") or [])}
+                for sid, new_name in (changes or {}).items():
+                    snd = by_id.get(sid)
+                    nm = str(new_name or "").strip()[:40]
+                    if snd is None or not nm or snd.get("name") == nm:
+                        continue
+                    snd["name"] = nm
+                    changed += 1
+                if changed:
+                    self.lib.save()
+        except Exception:
+            return 0
+        return changed
+
+    def _after_name_cleanup(self):
+        self._rebuild_grid()
+        try:
+            self._register_hotkeys()
+        except Exception:
+            pass
+
+    def _open_name_cleanup(self):
+        try:
+            NameCleanupDialog(self)
+        except Exception:
+            _log("打开整理名称窗口失败: " + traceback.format_exc())
+
     def _refresh_library_filter_buttons(self):
         for mode, btn in getattr(self, "filter_btns", {}).items():
             active = (mode == getattr(self, "_library_filter_mode", "all"))
@@ -5668,6 +5726,257 @@ def m_re_geom(geo):
 
 
 # ────────────────────────── 编辑弹窗 ──────────────────────────
+class NameCleanupDialog(tk.Toplevel):
+    """Detect repeated name prefixes and exact duplicate names; act in batch."""
+
+    def __init__(self, board):
+        super().__init__(board.win, bg=BG)
+        self.board = board
+        self.title("整理语音包名称")
+        self.configure(highlightthickness=1, highlightbackground=ON)
+        self.resizable(True, True)
+        w, h = 900, 660
+        x = board.win.winfo_rootx() + max(0, (board.win.winfo_width() - w) // 2)
+        y = board.win.winfo_rooty() + 50
+        self.geometry("%dx%d+%d+%d" % (w, h, x, y))
+        self.minsize(760, 540)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self._groups = []
+        self._dups = []
+        self._sounds = []
+
+        head = tk.Frame(self, bg=BG)
+        head.pack(fill="x", padx=20, pady=(16, 0))
+        tk.Label(head, text="整理名称", bg=BG, fg=TEXT,
+                 font=("Microsoft YaHei UI", 14, "bold")).pack(side="left")
+        self.info_lbl = tk.Label(head, text="", bg=BG, fg=MUTED,
+                                 font=("Microsoft YaHei UI", 9))
+        self.info_lbl.pack(side="right")
+        tk.Label(self, text="重复前缀 = 多个语音包共享的开头（例如「…P1 / …P2」）。选中一组后可去除、替换或删除；同名条目只在名称完全相同时列出。",
+                 bg=BG, fg=MUTED, font=("Microsoft YaHei UI", 8), anchor="w",
+                 justify="left", wraplength=840).pack(fill="x", padx=20, pady=(6, 8))
+
+        tk.Label(self, text="重复前缀", bg=BG, fg=TEXT,
+                 font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w", padx=20)
+        pbox = tk.Frame(self, bg=BG)
+        pbox.pack(fill="both", expand=True, padx=20, pady=(4, 0))
+        self.prefix_list = tk.Listbox(
+            pbox, bg=CARD2, fg=TEXT, selectbackground=ON, selectforeground="#ffffff",
+            activestyle="none", highlightthickness=0, bd=0, exportselection=False,
+            font=("Microsoft YaHei UI", 9))
+        psb = (make_scrollbar(pbox, self.prefix_list.yview) if make_scrollbar is not None
+               else tk.Scrollbar(pbox, orient="vertical", command=self.prefix_list.yview,
+                                 bg=CARD2, troughcolor=BG, activebackground=ON_DIM,
+                                 highlightthickness=0, bd=0, width=10))
+        self.prefix_list.configure(yscrollcommand=psb.set)
+        psb.pack(side="right", fill="y")
+        self.prefix_list.pack(side="left", fill="both", expand=True)
+        self.prefix_list.bind("<<ListboxSelect>>", self._on_prefix_select)
+        self.prefix_hint = tk.Label(self, text="", bg=BG, fg=MUTED,
+                                    font=("Microsoft YaHei UI", 8), anchor="w")
+        self.prefix_hint.pack(fill="x", padx=20, pady=(4, 0))
+        pbtn = tk.Frame(self, bg=BG)
+        pbtn.pack(fill="x", padx=20, pady=(6, 0))
+        board._btn(pbtn, "去除此前缀", self._strip_selected, accent=True, padx=12).pack(side="left")
+        board._btn(pbtn, "替换前缀…", self._replace_selected, padx=12).pack(side="left", padx=(8, 0))
+        board._btn(pbtn, "删除这组语音包", self._delete_selected_group, danger=True, padx=12).pack(
+            side="left", padx=(8, 0))
+
+        tk.Label(self, text="同名条目", bg=BG, fg=TEXT,
+                 font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w", padx=20, pady=(16, 0))
+        dbox = tk.Frame(self, bg=BG)
+        dbox.pack(fill="both", expand=True, padx=20, pady=(4, 0))
+        self.dup_list = tk.Listbox(
+            dbox, bg=CARD2, fg=TEXT, selectbackground=ON, selectforeground="#ffffff",
+            activestyle="none", highlightthickness=0, bd=0, exportselection=False,
+            font=("Microsoft YaHei UI", 9), height=6)
+        dsb = (make_scrollbar(dbox, self.dup_list.yview) if make_scrollbar is not None
+               else tk.Scrollbar(dbox, orient="vertical", command=self.dup_list.yview,
+                                 bg=CARD2, troughcolor=BG, activebackground=ON_DIM,
+                                 highlightthickness=0, bd=0, width=10))
+        self.dup_list.configure(yscrollcommand=dsb.set)
+        dsb.pack(side="right", fill="y")
+        self.dup_list.pack(side="left", fill="both", expand=True)
+        self.dup_list.bind("<<ListboxSelect>>", self._on_dup_select)
+        self.dup_hint = tk.Label(self, text="", bg=BG, fg=MUTED,
+                                 font=("Microsoft YaHei UI", 8), anchor="w")
+        self.dup_hint.pack(fill="x", padx=20, pady=(4, 0))
+        dbtn = tk.Frame(self, bg=BG)
+        dbtn.pack(fill="x", padx=20, pady=(6, 0))
+        board._btn(dbtn, "同名只保留第一个", self._keep_first_dup, padx=12).pack(side="left")
+        board._btn(dbtn, "删除全部同名", self._delete_dup_group, danger=True, padx=12).pack(
+            side="left", padx=(8, 0))
+        board._btn(dbtn, "关闭", self._close, padx=12).pack(side="right")
+
+        self.status_lbl = tk.Label(self, text="", bg=BG, fg=OK_C,
+                                   font=("Microsoft YaHei UI", 9), anchor="w")
+        self.status_lbl.pack(fill="x", padx=20, pady=(10, 12))
+        self._refresh()
+        self.after(40, self._grab)
+
+    def _grab(self):
+        try:
+            self.lift()
+            self.focus_force()
+            self.grab_set()
+        except Exception:
+            pass
+
+    def _close(self):
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        try:
+            self.destroy()
+        except Exception:
+            pass
+
+    def _refresh(self):
+        self._sounds = self.board.lib.list_files()
+        self._groups = detect_prefix_groups(self._sounds)
+        self._dups = detect_duplicate_names(self._sounds)
+        self.prefix_list.delete(0, "end")
+        for g in self._groups:
+            self.prefix_list.insert("end", "%d 个  ·  %s" % (g["count"], g["prefix"]))
+        self.dup_list.delete(0, "end")
+        for g in self._dups:
+            self.dup_list.insert("end", "%d 个同名  ·  %s" % (g["count"], g["name"]))
+        try:
+            self.info_lbl.configure(text="共 %d 个语音包 · %d 组重复前缀 · %d 组同名"
+                                    % (len(self._sounds), len(self._groups), len(self._dups)))
+            self.prefix_hint.configure(text=("检测到 %d 组" % len(self._groups))
+                                       if self._groups else "未检测到重复前缀")
+            self.dup_hint.configure(text=("检测到 %d 组" % len(self._dups))
+                                    if self._dups else "没有完全同名的条目")
+            self.status_lbl.configure(text="")
+        except Exception:
+            pass
+
+    def _example_for(self, ids):
+        ids = list(ids or [])
+        for s in self._sounds:
+            if ids and s.get("id") == ids[0]:
+                nm = str(s.get("name", ""))
+                return nm[:36] + ("…" if len(nm) > 36 else "")
+        return ""
+
+    def _on_prefix_select(self, _event=None):
+        sel = self.prefix_list.curselection()
+        if not sel:
+            return
+        idx = int(sel[0])
+        if 0 <= idx < len(self._groups):
+            self.prefix_hint.configure(text="示例：" + self._example_for(self._groups[idx]["ids"]))
+
+    def _on_dup_select(self, _event=None):
+        sel = self.dup_list.curselection()
+        if not sel:
+            return
+        idx = int(sel[0])
+        if 0 <= idx < len(self._dups):
+            self.dup_hint.configure(text="示例：" + self._example_for(self._dups[idx]["ids"]))
+
+    def _selected_group(self):
+        sel = self.prefix_list.curselection()
+        if not sel:
+            self.status_lbl.configure(text="请先在列表里选择一组重复前缀", fg=WARN_C)
+            return None
+        idx = int(sel[0])
+        if 0 <= idx < len(self._groups):
+            return self._groups[idx]
+        return None
+
+    def _selected_dup(self):
+        sel = self.dup_list.curselection()
+        if not sel:
+            self.status_lbl.configure(text="请先在列表里选择一组同名条目", fg=WARN_C)
+            return None
+        idx = int(sel[0])
+        if 0 <= idx < len(self._dups):
+            return self._dups[idx]
+        return None
+
+    def _strip_selected(self):
+        g = self._selected_group()
+        if g is None:
+            return
+        changes = {}
+        skipped = 0
+        for s in self._sounds:
+            if s.get("id") in g["ids"]:
+                rest = remaining_name(s.get("name", ""), g["prefix"])
+                if rest:
+                    changes[s["id"]] = rest
+                else:
+                    skipped += 1
+        changed = self.board._batch_rename_sounds(changes)
+        self.board._after_name_cleanup()
+        self._refresh()
+        msg = "已去掉前缀，改名 %d 个" % changed
+        if skipped:
+            msg += "；%d 个名称原本只有前缀，已跳过" % skipped
+        self.status_lbl.configure(text=msg, fg=OK_C)
+
+    def _replace_selected(self):
+        g = self._selected_group()
+        if g is None:
+            return
+        new_prefix = simpledialog.askstring(
+            "替换前缀", "把前缀「%s」替换为：" % g["prefix"], initialvalue="", parent=self)
+        if new_prefix is None:
+            return
+        new_prefix = new_prefix.strip()
+        changes = {}
+        for s in self._sounds:
+            if s.get("id") in g["ids"]:
+                rest = remaining_name(s.get("name", ""), g["prefix"])
+                new = (new_prefix + rest).strip()
+                if new:
+                    changes[s["id"]] = new
+        changed = self.board._batch_rename_sounds(changes)
+        self.board._after_name_cleanup()
+        self._refresh()
+        self.status_lbl.configure(text="已替换前缀，改名 %d 个" % changed, fg=OK_C)
+
+    def _delete_ids(self, ids, label):
+        ids = [sid for sid in (ids or []) if sid]
+        if not ids:
+            return
+        try:
+            ok = messagebox.askyesno(
+                "删除语音包",
+                "从列表里移除%s？\n（音频文件仍保留在 语音包/ 文件夹）" % label,
+                parent=self)
+        except Exception:
+            ok = False
+        if not ok:
+            return
+        removed = self.board._remove_sounds_batch(ids)
+        self.board._after_name_cleanup()
+        self._refresh()
+        self.status_lbl.configure(text="已移除 %d 个语音包" % removed, fg=OK_C)
+
+    def _delete_selected_group(self):
+        g = self._selected_group()
+        if g is None:
+            return
+        self._delete_ids(g["ids"], "这组重复前缀的 %d 个语音包" % len(g["ids"]))
+
+    def _keep_first_dup(self):
+        g = self._selected_dup()
+        if g is None:
+            return
+        self._delete_ids(g["ids"][1:], "这条同名语音的多余 %d 个副本（保留第一个）"
+                          % (len(g["ids"]) - 1))
+
+    def _delete_dup_group(self):
+        g = self._selected_dup()
+        if g is None:
+            return
+        self._delete_ids(g["ids"], "全部 %d 个同名语音包" % len(g["ids"]))
+
+
 class EditSoundDialog(tk.Toplevel):
     def __init__(self, board, snd, sid):
         super().__init__(board.win, bg=CARD)
