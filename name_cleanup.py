@@ -158,3 +158,60 @@ def is_truncated_name(cur, exp):
     if re.fullmatch(re.escape(cur) + r"_\d+", exp):
         return False
     return True
+
+
+_PART_LEAD = re.compile(r"^\s*[Pp]\s*\d+\b\s*(?:\d+\s*[.、:：]\s*)?")
+_NUM_LEAD = re.compile(r"^\s*\d+\s*[.、:：]\s*")
+_QUALITY_TAG = re.compile(
+    r"[【\[][^】\]]*(?:4K|8K|1080P|720P|HDR|HD|60FPS|高清|超清|修复|"
+    r"Hi-?Res|无损|收藏级画质|画质)[^】\]]*[】\]]", re.I)
+_TRAIL_ID = re.compile(r"_\d{1,}$")
+_TRAIL_NOISE = re.compile(
+    r"\s*(?:[-–—|·]\s*)?(?:官方)?(?:高清)?(?:完整版MV|官方MV|高清MV|"
+    r"完整版|高清版|官方版|HD版|MV|mv)\s*$")
+_TRAIL_BRACKET_NOISE = re.compile(
+    r"\s*[【\[]\s*(?:官方MV|高清MV|完整版MV|MV|完整版|高清|官方版)\s*[】\]]\s*$", re.I)
+
+
+def simplify_song_name(name, limit=80):
+    """Strip part numbers, quality tags, MV and trailing ids.
+
+    Only structural noise is removed; the remaining "title - artist" part is
+    left in its original order.  Names without such noise are returned as-is.
+    """
+    nm = str(name or "").strip()
+    if not nm:
+        return ""
+    nm = _TRAIL_ID.sub("", nm).strip()
+    for _ in range(5):
+        before = nm
+        nm = _PART_LEAD.sub("", nm)
+        nm = _QUALITY_TAG.sub("", nm)
+        nm = _NUM_LEAD.sub("", nm)
+        nm = nm.strip(" \t-–—_·,:：|/")
+        if nm == before:
+            break
+    for _ in range(4):
+        before = nm
+        nm = _TRAIL_BRACKET_NOISE.sub("", nm)
+        nm = _TRAIL_NOISE.sub("", nm).strip()
+        nm = nm.strip(" \t-–—_·,:：|/")
+        if nm == before:
+            break
+    # keep the usual "artist - title" spacing when a spaced dash is used
+    nm = re.sub(r"\s+[-–—]\s*", " - ", nm)
+    return nm[:int(limit)].strip()
+
+
+def detect_simplifiable_names(sounds, limit=80):
+    """Return {sid: simplified_name} for sounds whose display name can be tidied."""
+    changes = {}
+    for s in sounds or []:
+        sid = s.get("id")
+        cur = str(s.get("name", "")).strip()
+        if not sid or not cur:
+            continue
+        new = simplify_song_name(cur, limit)
+        if new and new != cur:
+            changes[sid] = new
+    return changes

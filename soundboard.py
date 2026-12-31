@@ -63,7 +63,7 @@ from sound_library import SoundLibrary, MAX_SOUND_NAME, clean_file_stem
 from library_filter import filter_sounds
 from name_cleanup import (detect_prefix_groups, detect_duplicate_names, remaining_name,
                           expected_titles_from_files, detect_truncated_names,
-                          is_truncated_name)
+                          is_truncated_name, detect_simplifiable_names)
 from fx import LiveWave
 try:
     from PIL import ImageTk as _PILImageTk
@@ -5790,6 +5790,13 @@ class NameCleanupDialog(tk.Toplevel):
         self.recover_hint = tk.Label(rec_row, text="", bg=BG, fg=MUTED,
                                      font=("Microsoft YaHei UI", 8), anchor="w")
         self.recover_hint.pack(side="left", padx=(10, 0))
+        simp_row = tk.Frame(self, bg=BG)
+        simp_row.pack(fill="x", padx=20, pady=(6, 0))
+        self.simplify_btn = board._btn(simp_row, "只保留曲名/作者", self._simplify_names, padx=12)
+        self.simplify_btn.pack(side="left")
+        self.simplify_hint = tk.Label(simp_row, text="", bg=BG, fg=MUTED,
+                                      font=("Microsoft YaHei UI", 8), anchor="w")
+        self.simplify_hint.pack(side="left", padx=(10, 0))
 
         tk.Label(self, text="同名条目", bg=BG, fg=TEXT,
                  font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w", padx=20, pady=(16, 0))
@@ -5846,6 +5853,7 @@ class NameCleanupDialog(tk.Toplevel):
         self._groups = detect_prefix_groups(self._sounds)
         self._dups = detect_duplicate_names(self._sounds)
         self._recover_changes = detect_truncated_names(self._sounds, MAX_SOUND_NAME)
+        self._simplify_changes = detect_simplifiable_names(self._sounds, MAX_SOUND_NAME)
         self.prefix_list.delete(0, "end")
         for g in self._groups:
             self.prefix_list.insert("end", "%d 个  ·  %s" % (g["count"], g["prefix"]))
@@ -5866,6 +5874,13 @@ class NameCleanupDialog(tk.Toplevel):
                 text=("检测到 %d 个名称可能被截断，点左侧按钮从音频文件名补全"
                       % len(self._recover_changes))
                 if self._recover_changes else "名称完整，无需补全")
+            self.simplify_btn.configure(
+                text=("只保留曲名/作者 (%d)" % len(self._simplify_changes))
+                if self._simplify_changes else "只保留曲名/作者")
+            self.simplify_hint.configure(
+                text=("检测到 %d 个可精简名称：去掉 P 编号、画质标签、MV、末尾编号"
+                      % len(self._simplify_changes))
+                if self._simplify_changes else "没有可精简的名称")
             self.status_lbl.configure(text="")
         except Exception:
             pass
@@ -5983,6 +5998,33 @@ class NameCleanupDialog(tk.Toplevel):
         self.board._after_name_cleanup()
         self._refresh()
         self.status_lbl.configure(text="已从文件名补全 %d 个名称" % n, fg=OK_C)
+
+    def _simplify_names(self):
+        changes = dict(getattr(self, "_simplify_changes", {}) or {})
+        if not changes:
+            self.status_lbl.configure(text="没有可精简的名称", fg=MUTED)
+            return
+        examples = []
+        for s in self._sounds:
+            sid = s.get("id")
+            if sid in changes:
+                examples.append("  %s  →  %s" % (s.get("name", ""), changes[sid]))
+                if len(examples) >= 4:
+                    break
+        msg = ("检测到 %d 个名称可以精简（去掉 P 编号、序号、画质标签、MV 和末尾编号，"
+               "只保留曲名/作者）：\n%s\n%s\n\n应用这些修改？"
+               % (len(changes), "\n".join(examples),
+                  "  …" if len(changes) > len(examples) else ""))
+        try:
+            ok = messagebox.askyesno("精简歌曲名", msg, parent=self)
+        except Exception:
+            ok = False
+        if not ok:
+            return
+        n = self.board._batch_rename_sounds(changes)
+        self.board._after_name_cleanup()
+        self._refresh()
+        self.status_lbl.configure(text="已精简 %d 个歌曲名" % n, fg=OK_C)
 
     def _delete_ids(self, ids, label):
         ids = [sid for sid in (ids or []) if sid]
