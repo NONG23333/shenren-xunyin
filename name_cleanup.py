@@ -3,6 +3,7 @@
 
 Pure functions (no Tk / no file IO) so they are easy to test.
 """
+import os
 import re
 
 _TRAILING_SEP = " \t-–—_·.:：|/\\,"
@@ -87,3 +88,73 @@ def remaining_name(name, prefix):
     p = str(prefix or "")
     rest = nm[len(p):] if p and nm.startswith(p) else nm
     return rest.lstrip(" \t-–—_·.:：|/\\").strip()
+
+
+def file_stem(file_rel):
+    """Audio file name without extension and without a trailing video-site id."""
+    base = os.path.basename(str(file_rel or ""))
+    stem = os.path.splitext(base)[0]
+    stem = re.sub(r"_\d{6,}$", "", stem)
+    return stem.strip()
+
+
+def expected_titles_from_files(sounds, limit=80):
+    """Rebuild full titles from audio file names, removing shared prefixes.
+
+    Returns {sound_id: full_title}.  Names that were shortened at import time
+    (the old 30-character limit) can be recovered from the untouched file.
+    """
+    rows = []
+    stems = {}
+    for s in sounds or []:
+        sid = s.get("id")
+        if not sid:
+            continue
+        stem = file_stem(s.get("file", ""))
+        if not stem:
+            continue
+        stems[sid] = stem
+        rows.append({"id": sid, "name": stem})
+    groups = detect_prefix_groups(rows)
+    prefix_of = {}
+    for g in groups:
+        for sid in g["ids"]:
+            prefix_of[sid] = g["prefix"]
+    out = {}
+    for sid, stem in stems.items():
+        pre = prefix_of.get(sid)
+        title = remaining_name(stem, pre) if pre else stem
+        title = title.strip()
+        if title:
+            out[sid] = title[:int(limit)]
+    return out
+
+
+def detect_truncated_names(sounds, limit=80):
+    """Return {sid: full_title} for names that look cut off compared to the file."""
+    expected = expected_titles_from_files(sounds, limit)
+    changes = {}
+    for s in sounds or []:
+        sid = s.get("id")
+        cur = str(s.get("name", "")).strip()
+        if not sid or sid not in expected:
+            continue
+        exp = expected[sid]
+        if is_truncated_name(cur, exp):
+            changes[sid] = exp
+    return changes
+
+
+def is_truncated_name(cur, exp):
+    """True when ``cur`` looks like a cut-off prefix of the full ``exp`` title.
+
+    A name that only differs by a duplicate-file suffix like ``_2`` does not
+    count as truncated.
+    """
+    cur = str(cur or "").strip()
+    exp = str(exp or "").strip()
+    if not cur or not exp or len(exp) <= len(cur) or not exp.startswith(cur):
+        return False
+    if re.fullmatch(re.escape(cur) + r"_\d+", exp):
+        return False
+    return True

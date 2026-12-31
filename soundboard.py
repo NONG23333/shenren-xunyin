@@ -59,9 +59,11 @@ from app_constants import (RATE, CHANNELS, BLOCK, AUDIO_EXT, MAX_FILES_PER_IMPOR
 from hotkey_utils import (MOD_ORDER, MOD_VK, KEY_VK, normalize_hotkey,
                           parse_hotkey, pretty_hotkey, keysym_to_key, _MOD_KEYSYM)
 from raw_mouse import RawMouse, RAWINPUTDEVICE, RAWINPUTHEADER, RAWMOUSE
-from sound_library import SoundLibrary
+from sound_library import SoundLibrary, MAX_SOUND_NAME, clean_file_stem
 from library_filter import filter_sounds
-from name_cleanup import detect_prefix_groups, detect_duplicate_names, remaining_name
+from name_cleanup import (detect_prefix_groups, detect_duplicate_names, remaining_name,
+                          expected_titles_from_files, detect_truncated_names,
+                          is_truncated_name)
 from fx import LiveWave
 try:
     from PIL import ImageTk as _PILImageTk
@@ -4519,7 +4521,7 @@ class SoundBoardWindow(WheelEditorMixin):
                 by_id = {s.get("id"): s for s in (self.lib.state.get("sounds") or [])}
                 for sid, new_name in (changes or {}).items():
                     snd = by_id.get(sid)
-                    nm = str(new_name or "").strip()[:40]
+                    nm = str(new_name or "").strip()[:MAX_SOUND_NAME]
                     if snd is None or not nm or snd.get("name") == nm:
                         continue
                     snd["name"] = nm
@@ -5384,7 +5386,7 @@ class SoundBoardWindow(WheelEditorMixin):
                                       parent=self.win)
         if name is None:
             return
-        name = name.strip()[:30]
+        name = name.strip()[:MAX_SOUND_NAME]
         if not name:
             self._set_status("名称不能为空", "warn")
             return
@@ -5781,6 +5783,13 @@ class NameCleanupDialog(tk.Toplevel):
         board._btn(pbtn, "替换前缀…", self._replace_selected, padx=12).pack(side="left", padx=(8, 0))
         board._btn(pbtn, "删除这组语音包", self._delete_selected_group, danger=True, padx=12).pack(
             side="left", padx=(8, 0))
+        rec_row = tk.Frame(self, bg=BG)
+        rec_row.pack(fill="x", padx=20, pady=(6, 0))
+        self.recover_btn = board._btn(rec_row, "恢复截断名称", self._recover_truncated, padx=12)
+        self.recover_btn.pack(side="left")
+        self.recover_hint = tk.Label(rec_row, text="", bg=BG, fg=MUTED,
+                                     font=("Microsoft YaHei UI", 8), anchor="w")
+        self.recover_hint.pack(side="left", padx=(10, 0))
 
         tk.Label(self, text="同名条目", bg=BG, fg=TEXT,
                  font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w", padx=20, pady=(16, 0))
@@ -5836,6 +5845,7 @@ class NameCleanupDialog(tk.Toplevel):
         self._sounds = self.board.lib.list_files()
         self._groups = detect_prefix_groups(self._sounds)
         self._dups = detect_duplicate_names(self._sounds)
+        self._recover_changes = detect_truncated_names(self._sounds, MAX_SOUND_NAME)
         self.prefix_list.delete(0, "end")
         for g in self._groups:
             self.prefix_list.insert("end", "%d 个  ·  %s" % (g["count"], g["prefix"]))
@@ -5849,6 +5859,13 @@ class NameCleanupDialog(tk.Toplevel):
                                        if self._groups else "未检测到重复前缀")
             self.dup_hint.configure(text=("检测到 %d 组" % len(self._dups))
                                     if self._dups else "没有完全同名的条目")
+            self.recover_btn.configure(
+                text=("恢复截断名称 (%d)" % len(self._recover_changes))
+                if self._recover_changes else "恢复截断名称")
+            self.recover_hint.configure(
+                text=("检测到 %d 个名称可能被截断，点左侧按钮从音频文件名补全"
+                      % len(self._recover_changes))
+                if self._recover_changes else "名称完整，无需补全")
             self.status_lbl.configure(text="")
         except Exception:
             pass
@@ -5901,11 +5918,15 @@ class NameCleanupDialog(tk.Toplevel):
         g = self._selected_group()
         if g is None:
             return
+        expected = expected_titles_from_files(self._sounds, MAX_SOUND_NAME)
         changes = {}
         skipped = 0
         for s in self._sounds:
             if s.get("id") in g["ids"]:
                 rest = remaining_name(s.get("name", ""), g["prefix"])
+                exp = expected.get(s["id"], "")
+                if is_truncated_name(rest, exp):
+                    rest = exp
                 if rest:
                     changes[s["id"]] = rest
                 else:
@@ -5927,10 +5948,14 @@ class NameCleanupDialog(tk.Toplevel):
         if new_prefix is None:
             return
         new_prefix = new_prefix.strip()
+        expected = expected_titles_from_files(self._sounds, MAX_SOUND_NAME)
         changes = {}
         for s in self._sounds:
             if s.get("id") in g["ids"]:
                 rest = remaining_name(s.get("name", ""), g["prefix"])
+                exp = expected.get(s["id"], "")
+                if is_truncated_name(rest, exp):
+                    rest = exp
                 new = (new_prefix + rest).strip()
                 if new:
                     changes[s["id"]] = new
@@ -5938,6 +5963,26 @@ class NameCleanupDialog(tk.Toplevel):
         self.board._after_name_cleanup()
         self._refresh()
         self.status_lbl.configure(text="已替换前缀，改名 %d 个" % changed, fg=OK_C)
+
+    def _recover_truncated(self):
+        changes = dict(getattr(self, "_recover_changes", {}) or {})
+        if not changes:
+            self.status_lbl.configure(text="没有检测到被截断的名称", fg=MUTED)
+            return
+        try:
+            ok = messagebox.askyesno(
+                "补全名称",
+                "检测到 %d 个名称可能是从音频文件名截断的（例如 P5 → P5 5. 徐良 -《坏女孩》）。\n"
+                "用音频文件名补全这些名称？" % len(changes),
+                parent=self)
+        except Exception:
+            ok = False
+        if not ok:
+            return
+        n = self.board._batch_rename_sounds(changes)
+        self.board._after_name_cleanup()
+        self._refresh()
+        self.status_lbl.configure(text="已从文件名补全 %d 个名称" % n, fg=OK_C)
 
     def _delete_ids(self, ids, label):
         ids = [sid for sid in (ids or []) if sid]
@@ -6108,7 +6153,7 @@ class EditSoundDialog(tk.Toplevel):
             pass
 
     def _save(self):
-        name = self.name_var.get().strip()[:30]
+        name = self.name_var.get().strip()[:MAX_SOUND_NAME]
         if not name:
             self.err_lbl.configure(text="名称不能为空")
             return

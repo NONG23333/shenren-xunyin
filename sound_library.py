@@ -3,6 +3,7 @@
 import copy
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -15,6 +16,15 @@ import themes
 import wheel_model
 from app_constants import AUDIO_EXT, CHANNELS, DEFAULT_STOP_HOTKEY, RATE
 from hotkey_utils import normalize_hotkey
+
+MAX_SOUND_NAME = 80
+
+
+def clean_file_stem(file_rel):
+    """Filename stem without extension and without a trailing video-site id."""
+    stem = os.path.splitext(os.path.basename(str(file_rel or "")))[0]
+    stem = re.sub(r"_\d{6,}$", "", stem)
+    return stem.strip()
 
 
 def _default_base_dir():
@@ -93,7 +103,7 @@ class SoundLibrary:
                     gain = 1.0
                 sounds.append({
                     "id": str(item.get("id") or uuid.uuid4().hex[:8]),
-                    "name": str(item.get("name") or os.path.splitext(os.path.basename(file_))[0])[:30],
+                    "name": str(item.get("name") or os.path.splitext(os.path.basename(file_))[0])[:MAX_SOUND_NAME],
                     "file": file_,
                     "hotkey": hk,
                     "gain": max(0.0, min(2.0, gain)),
@@ -247,9 +257,10 @@ class SoundLibrary:
         if os.path.abspath(src) != os.path.abspath(dst):
             shutil.copy2(src, dst)
         rel = os.path.relpath(dst, self.base_dir)
+        default_name = clean_file_stem(base) or stem
         snd = {
             "id": uuid.uuid4().hex[:8],
-            "name": (name or stem)[:30],
+            "name": (name or default_name)[:MAX_SOUND_NAME],
             "file": rel,
             "hotkey": normalize_hotkey(hotkey or ""),
             "gain": max(0.0, min(2.0, float(gain))),
@@ -270,7 +281,7 @@ class SoundLibrary:
             raise RuntimeError("PCM 格式不正确")
         os.makedirs(self.lib_dir, exist_ok=True)
         stem = "".join(ch for ch in (name or "剪辑") if ch not in '\\/:*?"<>|').strip() or "剪辑"
-        stem = stem[:30]
+        stem = stem[:MAX_SOUND_NAME]
         dst = os.path.join(self.lib_dir, stem + ".wav")
         k = 2
         while os.path.exists(dst):
@@ -284,7 +295,7 @@ class SoundLibrary:
         rel = os.path.relpath(dst, self.base_dir)
         snd = {
             "id": uuid.uuid4().hex[:8],
-            "name": (name or stem)[:30],
+            "name": (name or stem)[:MAX_SOUND_NAME],
             "file": rel,
             "hotkey": normalize_hotkey(hotkey or ""),
             "gain": max(0.0, min(2.0, float(gain))),
