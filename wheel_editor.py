@@ -208,7 +208,7 @@ class WheelEditorMixin:
         self._we_lib_col = lcol
         tk.Label(lcol, text="语音包库", bg=BG, fg=TEXT,
                  font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w")
-        tk.Label(lcol, text="按住条目拖到右侧扇区", bg=BG, fg=MUTED,
+        tk.Label(lcol, text="点击试听，按住拖到右侧扇区", bg=BG, fg=MUTED,
                  font=("Microsoft YaHei UI", 8)).pack(anchor="w", pady=(2, 6))
         lf = tk.Frame(lcol, bg=BG)
         lf.pack(fill="both", expand=True)
@@ -907,8 +907,11 @@ class WheelEditorMixin:
         if sid is None:
             return "break"
         snd = self.lib.get_sound(sid) or {}
-        self._wheel_drag = {"kind": "lib", "sid": sid, "label": snd.get("name") or "语音"}
-        self._we_show_ghost(self._wheel_drag["label"], event.x_root, event.y_root)
+        self._wheel_drag = {
+            "kind": "lib", "sid": sid, "label": snd.get("name") or "语音",
+            "sx": getattr(event, "x_root", 0), "sy": getattr(event, "y_root", 0),
+            "moved": False,
+        }
         return "break"
 
     def _on_wheel_preview_press(self, event):
@@ -938,14 +941,30 @@ class WheelEditorMixin:
         return "break"
 
     def _on_wheel_drag_motion(self, event):
-        if self._wheel_drag:
-            self._we_show_ghost(self._wheel_drag.get("label") or "", event.x_root, event.y_root)
+        drag = self._wheel_drag
+        if not drag:
+            return
+        if drag.get("kind") == "lib":
+            if not drag.get("moved"):
+                try:
+                    moved = math.hypot(event.x_root - drag.get("sx", 0),
+                                       event.y_root - drag.get("sy", 0)) > 6
+                except Exception:
+                    moved = True
+                drag["moved"] = moved
+            if not drag.get("moved"):
+                return
+        self._we_show_ghost(drag.get("label") or "", event.x_root, event.y_root)
 
     def _on_wheel_drag_release(self, event):
         drag = self._wheel_drag
         self._wheel_drag = None
         self._we_hide_ghost()
         if not drag:
+            return
+        if drag.get("kind") == "lib" and not drag.get("moved"):
+            # 没拖动 = 单击：本地试听这一条，再点一次停止
+            self._wheel_preview_sid_by_click(drag.get("sid"), drag.get("label"))
             return
         target = self._wheel_sector_at(event.x_root, event.y_root)
         if target is None:
@@ -1052,6 +1071,14 @@ class WheelEditorMixin:
         if not sid:
             self._wheel_note("这个格子是空的：请先选中一个放了语音包的格子")
             return
+        self._wheel_preview_sid_by_click(sid, item.get("label") or item.get("name") or "语音")
+
+    def _wheel_preview_sid_by_click(self, sid, label=None):
+        """Click-to-audition one sound (library card or wheel cell)."""
+        sid = str(sid or "")
+        if not sid:
+            self._wheel_note("这个格子是空的：请先选中一个放了语音包的格子")
+            return
         if getattr(self, "_wheel_preview_playing", False) and self._wheel_preview_sid == sid:
             self._stop_wheel_preview()
             self._wheel_note("已停止试听")
@@ -1067,7 +1094,7 @@ class WheelEditorMixin:
         self._wheel_preview_playing = True
         self._wheel_preview_sid = sid
         self._update_wheel_preview_button()
-        label = item.get("label") or item.get("name") or "语音"
+        label = label or "语音"
         self._wheel_note("正在试听「%s」；再点一次停止" % label)
         try:
             dur = float(result)
