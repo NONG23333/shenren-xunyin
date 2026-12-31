@@ -730,16 +730,10 @@ class WheelEditorMixin:
             pretty_hotkey = lambda s: s
         sounds = self.lib.list_files()
         try:
-            active = self._we_active()
-            # 自动（跟随库存）模式把库存全部排进转盘；手动模式只看实际格位。
-            if active.get("mode") == "manual":
-                included = set(wheel_model.cell_sids(active))
-            else:
-                included = {str(s.get("id")) for s in sounds if s.get("id")}
-            glow_color = active.get("highlight_color") or ON
+            fn = getattr(self, "_wheel_membership_colors", None)
+            colors = fn() if fn is not None else {}
         except Exception:
-            included = set()
-            glow_color = ON
+            colors = {}
         if not sounds:
             tk.Label(self.wheel_lib_inner, text="（语音库为空）", bg=BG, fg=MUTED,
                      font=("Microsoft YaHei UI", 9)).pack(pady=12)
@@ -754,8 +748,9 @@ class WheelEditorMixin:
                 card = RoundedCard(self.wheel_lib_inner, bg=BG, fill=CARD, border=LINE, radius=14)
                 host = card.body
                 card.pack(fill="x", pady=3, padx=(0, 3))
-                if sid in included and hasattr(card, "set_glow"):
-                    card.set_glow(glow_color)
+                glow = colors.get(sid)
+                if glow and hasattr(card, "set_glow"):
+                    card.set_glow(glow)
             else:
                 card = tk.Frame(self.wheel_lib_inner, bg=CARD, highlightthickness=1,
                                 highlightbackground=LINE)
