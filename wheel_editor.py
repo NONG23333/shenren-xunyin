@@ -6,6 +6,7 @@ sectors, sector swapping, auto/manual layout and appearance settings.
 """
 import copy
 import math
+import time
 import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, simpledialog
 try:
@@ -175,14 +176,18 @@ class WheelEditorMixin:
         body.grid_rowconfigure(0, weight=1)
         body.grid_columnconfigure(1, weight=1)
 
-        # ---- left: library list ----
+        # ---- left: 转盘列表 + 语音包库（宽屏并排，窄屏上下） ----
         left = tk.Frame(body, bg=BG)
         left.grid(row=0, column=0, sticky="nsw", padx=(0, 14))
-        tk.Label(left, text="转盘列表", bg=BG, fg=TEXT,
+        self._we_left = left
+        pcol = tk.Frame(left, bg=BG)
+        pcol.grid(row=0, column=0, sticky="nw")
+        self._we_preset_col = pcol
+        tk.Label(pcol, text="转盘列表", bg=BG, fg=TEXT,
                  font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w")
-        tk.Label(left, text="开关 = 是否出现在切换选择器里；点名字切换", bg=BG, fg=MUTED,
+        tk.Label(pcol, text="开关 = 是否出现在切换选择器里；点名字切换", bg=BG, fg=MUTED,
                  font=("Microsoft YaHei UI", 8)).pack(anchor="w", pady=(2, 4))
-        pf = tk.Frame(left, bg=BG)
+        pf = tk.Frame(pcol, bg=BG)
         pf.pack(fill="x", pady=(0, 10))
         self.preset_canvas = tk.Canvas(pf, width=230, height=146, bg=BG,
                                        highlightthickness=0, bd=0, yscrollincrement=22)
@@ -199,11 +204,13 @@ class WheelEditorMixin:
         self.preset_inner.bind("<Configure>", lambda e: self.preset_canvas.configure(scrollregion=self.preset_canvas.bbox("all")))
         self.preset_canvas.bind("<Configure>", lambda e: self.preset_canvas.itemconfigure(self._preset_inner_win, width=e.width))
 
-        tk.Label(left, text="语音包库", bg=BG, fg=TEXT,
+        lcol = tk.Frame(left, bg=BG)
+        self._we_lib_col = lcol
+        tk.Label(lcol, text="语音包库", bg=BG, fg=TEXT,
                  font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w")
-        tk.Label(left, text="按住条目拖到右侧扇区", bg=BG, fg=MUTED,
+        tk.Label(lcol, text="按住条目拖到右侧扇区", bg=BG, fg=MUTED,
                  font=("Microsoft YaHei UI", 8)).pack(anchor="w", pady=(2, 6))
-        lf = tk.Frame(left, bg=BG)
+        lf = tk.Frame(lcol, bg=BG)
         lf.pack(fill="both", expand=True)
         self.wheel_lib_canvas = tk.Canvas(lf, width=232, height=230, bg=BG,
                                           highlightthickness=0, bd=0, yscrollincrement=22)
@@ -215,6 +222,7 @@ class WheelEditorMixin:
         self.wheel_lib_canvas.pack(side="left", fill="both", expand=True)
         if getattr(self, "_scroll_hub", None) is not None:
             self._scroll_hub.add(lf, self.wheel_lib_canvas)
+        self.wheel_lib_canvas._scroll_notify = self._note_wheel_lib_scroll
         self.wheel_lib_inner = tk.Frame(self.wheel_lib_canvas, bg=BG)
         self._wheel_lib_win = self.wheel_lib_canvas.create_window(
             (0, 0), window=self.wheel_lib_inner, anchor="nw")
@@ -224,6 +232,9 @@ class WheelEditorMixin:
             self._wheel_lib_win, width=e.width))
         self._wheel_lib_ids = []
         self._wheel_lib_cards = []
+        self._we_wide_lists = None
+        self._we_layout_left(900)
+        body.bind("<Configure>", self._we_on_body_configure, add="+")
 
         # ---- center: preview ----
         center = tk.Frame(body, bg=BG)
@@ -656,6 +667,44 @@ class WheelEditorMixin:
         self.wheel_switch_clear_btn.pack_forget()
         self._register_hotkeys()
         self._set_status("已清除切换转盘热键", "info")
+
+    def _we_on_body_configure(self, event):
+        try:
+            self._we_layout_left(event.width)
+        except Exception:
+            pass
+
+    def _we_layout_left(self, width):
+        """宽屏时把语音包库放到转盘列表右侧，窄屏仍上下堆叠。"""
+        try:
+            wide = int(width) >= 1320
+            if wide == getattr(self, "_we_wide_lists", None):
+                return
+            self._we_wide_lists = wide
+            left = self._we_left
+            pcol = self._we_preset_col
+            lcol = self._we_lib_col
+            pcol.grid_configure(row=0, column=0, sticky="nw", padx=0, pady=0)
+            if wide:
+                lcol.grid_configure(row=0, column=1, sticky="nsw", padx=(24, 0), pady=0)
+                left.grid_rowconfigure(0, weight=1)
+                left.grid_rowconfigure(1, weight=0)
+                left.grid_columnconfigure(0, weight=0)
+                left.grid_columnconfigure(1, weight=0)
+            else:
+                lcol.grid_configure(row=1, column=0, sticky="nsew", padx=0, pady=(10, 0))
+                left.grid_rowconfigure(0, weight=0)
+                left.grid_rowconfigure(1, weight=1)
+                left.grid_columnconfigure(0, weight=1)
+                left.grid_columnconfigure(1, weight=0)
+        except Exception:
+            pass
+
+    def _note_wheel_lib_scroll(self):
+        try:
+            self._wheel_lib_scroll_ts = time.time()
+        except Exception:
+            pass
 
     def _we_refresh_lib_list(self):
         if not hasattr(self, "wheel_lib_inner"):

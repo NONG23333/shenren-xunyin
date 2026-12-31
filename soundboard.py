@@ -1884,6 +1884,15 @@ class HotkeyCaptureDialog(tk.Toplevel):
 
 
 # ────────────────────────── 主窗口 ──────────────────────────
+LIBRARY_SORT_OPTIONS = (
+    ("default", "默认顺序（导入顺序）", "默认"),
+    ("name_asc", "名称 A→Z", "名称 ↑"),
+    ("name_desc", "名称 Z→A", "名称 ↓"),
+    ("recent", "最近播放", "最近播放"),
+    ("newest", "最近添加", "最近添加"),
+)
+
+
 class SoundBoardWindow(WheelEditorMixin):
     def __init__(self, master=None, on_close=None, player=None, on_open_routing=None):
         self._standalone = master is None
@@ -1899,6 +1908,13 @@ class SoundBoardWindow(WheelEditorMixin):
         self._library_search = ""
         self._library_filter_mode = "all"
         self._library_search_job = None
+        self._library_sort = self.lib.state.get("library_sort") or "default"
+        if self._library_sort not in [k for k, _l, _s in LIBRARY_SORT_OPTIONS]:
+            self._library_sort = "default"
+        self._select_mode = False
+        self._selected_ids = set()
+        self._library_scroll_ts = 0.0
+        self._wheel_lib_scroll_ts = 0.0
         self._apply_theme(self.lib.state.get("theme", "midnight"))
         self.player = player if player is not None else AudioPlayer()
         self._owns_player = player is None
@@ -2749,11 +2765,16 @@ class SoundBoardWindow(WheelEditorMixin):
                  font=("Microsoft YaHei UI", 8)).pack(side="left", padx=(10, 0))
 
         # 搜索与视图筛选（全部 / 收藏 / 最近）
-        search_row = tk.Frame(parent, bg=BG)
+        filter_area = tk.Frame(parent, bg=BG)
+        filter_area.pack(fill="x")
+        self.filter_area = filter_area
+        search_row = tk.Frame(filter_area, bg=BG)
         search_row.pack(fill="x", pady=(6, 0))
+        self._search_row = search_row
         tk.Label(search_row, text="搜索", bg=BG, fg=MUTED,
                  font=("Microsoft YaHei UI", 8)).pack(side="left")
         self.search_var = tk.StringVar(value=getattr(self, "_library_search", ""))
+        self._sort_var = tk.StringVar(value=getattr(self, "_library_sort", "default"))
         self.search_entry = tk.Entry(
             search_row, textvariable=self.search_var, bg=CARD2, fg=TEXT,
             insertbackground=TEXT, relief="flat", font=("Microsoft YaHei UI", 9),
@@ -2762,6 +2783,11 @@ class SoundBoardWindow(WheelEditorMixin):
         self.search_entry.bind("<Escape>", lambda e: self._clear_library_search())
         self.search_var.trace_add("write", self._on_library_search_changed)
         self._btn(search_row, "清除", self._clear_library_search, padx=8).pack(side="left")
+        self.btn_select_mode = self._btn(search_row, "多选", self._toggle_select_mode, padx=8)
+        self.btn_select_mode.pack(side="left", padx=(6, 0))
+        self.btn_sort = self._btn(search_row, "排序：" + self._sort_short_label(),
+                                  self._open_sort_menu, padx=8)
+        self.btn_sort.pack(side="left", padx=(6, 0))
         self.search_count_lbl = tk.Label(search_row, text="", bg=BG, fg=MUTED,
                                          font=("Microsoft YaHei UI", 8))
         self.search_count_lbl.pack(side="left", padx=(8, 0))
@@ -2776,6 +2802,20 @@ class SoundBoardWindow(WheelEditorMixin):
             _b.pack(side="right", padx=(6, 0))
             self.filter_btns[_mode] = _b
         self._refresh_library_filter_buttons()
+        # 多选操作条：仅在「多选」模式下出现
+        self.select_bar = tk.Frame(filter_area, bg=BG)
+        self.select_info_lbl = tk.Label(self.select_bar, text="已选 0 个", bg=BG, fg=SUB,
+                                        font=("Microsoft YaHei UI", 8))
+        self.select_info_lbl.pack(side="left")
+        self._btn(self.select_bar, "全选当前", self._select_all_visible, padx=8).pack(
+            side="left", padx=(10, 0))
+        self._btn(self.select_bar, "清空选择", self._clear_selection, padx=8).pack(
+            side="left", padx=(6, 0))
+        self.btn_delete_selected = self._btn(self.select_bar, "删除选中", self._delete_selected,
+                                             danger=True, padx=8)
+        self.btn_delete_selected.pack(side="left", padx=(6, 0))
+        self._btn(self.select_bar, "退出多选", self._toggle_select_mode, padx=8).pack(
+            side="left", padx=(6, 0))
 
         # 音效网格（可滚动）
         grid_wrap = tk.Frame(parent, bg=BG)
@@ -2789,6 +2829,7 @@ class SoundBoardWindow(WheelEditorMixin):
                                     bg=CARD2, troughcolor=BG, activebackground=ON_DIM,
                                     highlightthickness=0, bd=0, width=10)
         self.canvas.configure(yscrollcommand=self.vsb.set)
+        self.canvas._scroll_notify = self._note_library_scroll
         if getattr(self, "_scroll_hub", None) is not None:
             self._scroll_hub.add(grid_wrap, self.canvas)
         self.vsb.pack(side="right", fill="y")
@@ -4212,39 +4253,237 @@ class SoundBoardWindow(WheelEditorMixin):
             return
         try:
             self._glow_phase = (self._glow_phase + 0.34) % (2.0 * math.pi)
-            for tile in list(getattr(self, "_tiles", {}).values()):
-                card = tile.get("card")
-                fn = getattr(card, "set_glow_phase", None)
-                if fn is not None:
-                    try:
-                        if not card.winfo_viewable():
+            now = time.time()
+            # 只更新视口内的卡片；滚动期间暂停发光动画，避免大量画布重绘造成卡顿/残影
+            if now - getattr(self, "_library_scroll_ts", 0.0) >= 0.28:
+                try:
+                    canvas = self.canvas
+                    cy0 = canvas.winfo_rooty()
+                    cy1 = cy0 + canvas.winfo_height()
+                    shown = bool(canvas.winfo_ismapped())
+                except Exception:
+                    shown = False
+                if shown:
+                    for tile in list(getattr(self, "_tiles", {}).values()):
+                        card = tile.get("card")
+                        fn = getattr(card, "set_glow_phase", None)
+                        if fn is None:
                             continue
-                        fn(self._glow_phase)
-                    except Exception:
-                        pass
-            for _sid, card in list(getattr(self, "_wheel_lib_cards", []) or []):
-                fn = getattr(card, "set_glow_phase", None)
-                if fn is not None:
-                    try:
-                        if not card.winfo_viewable():
+                        try:
+                            if not card.winfo_ismapped():
+                                continue
+                            y = card.winfo_rooty()
+                            if y + card.winfo_height() < cy0 or y > cy1:
+                                continue
+                            fn(self._glow_phase)
+                        except Exception:
+                            pass
+            if now - getattr(self, "_wheel_lib_scroll_ts", 0.0) >= 0.28:
+                try:
+                    canvas = self.wheel_lib_canvas
+                    cy0 = canvas.winfo_rooty()
+                    cy1 = cy0 + canvas.winfo_height()
+                    shown = bool(canvas.winfo_ismapped())
+                except Exception:
+                    shown = False
+                if shown:
+                    for _sid, card in list(getattr(self, "_wheel_lib_cards", []) or []):
+                        fn = getattr(card, "set_glow_phase", None)
+                        if fn is None:
                             continue
-                        fn(self._glow_phase)
-                    except Exception:
-                        pass
+                        try:
+                            if not card.winfo_ismapped():
+                                continue
+                            y = card.winfo_rooty()
+                            if y + card.winfo_height() < cy0 or y > cy1:
+                                continue
+                            fn(self._glow_phase)
+                        except Exception:
+                            pass
             if not getattr(self, "_closing", False):
                 self._glow_job = self.win.after(90, self._glow_tick)
         except Exception:
             pass
 
+    def _note_library_scroll(self):
+        self._library_scroll_ts = time.time()
+
     def _library_visible_sounds(self):
         try:
-            return filter_sounds(
+            items = filter_sounds(
                 self.lib.list_files(),
                 query=getattr(self, "_library_search", ""),
                 mode=getattr(self, "_library_filter_mode", "all"),
                 recent_ids=self.lib.state.get("recent_sounds") or [])
         except Exception:
-            return self.lib.list_files()
+            items = self.lib.list_files()
+        try:
+            return self._sort_library_sounds(items)
+        except Exception:
+            return items
+
+    def _sort_library_sounds(self, items):
+        mode = getattr(self, "_library_sort", "default")
+        if mode == "name_asc":
+            return sorted(items, key=lambda s: str(s.get("name", "")).lower())
+        if mode == "name_desc":
+            return sorted(items, key=lambda s: str(s.get("name", "")).lower(), reverse=True)
+        if mode == "recent":
+            order = {sid: i for i, sid in enumerate(self.lib.state.get("recent_sounds") or [])}
+            return sorted(items, key=lambda s: order.get(s.get("id"), 10 ** 6))
+        if mode == "newest":
+            return list(reversed(items))
+        return items
+
+    def _sort_short_label(self):
+        for key, _label, short in LIBRARY_SORT_OPTIONS:
+            if key == getattr(self, "_library_sort", "default"):
+                return short
+        return "默认"
+
+    def _open_sort_menu(self):
+        try:
+            menu = getattr(self, "_sort_menu", None)
+            if menu is None:
+                menu = tk.Menu(self.win, tearoff=0, bg=CARD2, fg=TEXT,
+                               activebackground=ON, activeforeground="#ffffff",
+                               bd=0, relief="flat", font=("Microsoft YaHei UI", 9))
+                self._sort_menu = menu
+            menu.delete(0, "end")
+            for key, label, _short in LIBRARY_SORT_OPTIONS:
+                menu.add_radiobutton(label=label, variable=self._sort_var, value=key,
+                                     command=lambda k=key: self._set_library_sort(k))
+            x = self.btn_sort.winfo_rootx()
+            y = self.btn_sort.winfo_rooty() + self.btn_sort.winfo_height() + 2
+            menu.tk_popup(x, y)
+            menu.grab_release()
+        except Exception:
+            pass
+
+    def _set_library_sort(self, key):
+        keys = [k for k, _l, _s in LIBRARY_SORT_OPTIONS]
+        if key not in keys:
+            key = "default"
+        self._library_sort = key
+        try:
+            self._sort_var.set(key)
+        except Exception:
+            pass
+        try:
+            with self.lib._lock:
+                self.lib.state["library_sort"] = key
+                self.lib.save()
+        except Exception:
+            pass
+        try:
+            self.btn_sort.configure(text="排序：" + self._sort_short_label())
+        except Exception:
+            pass
+        self._apply_library_filter()
+
+    # ---------- 多选删除 ----------
+    def _toggle_select_mode(self):
+        self._select_mode = not bool(getattr(self, "_select_mode", False))
+        if not self._select_mode:
+            self._selected_ids.clear()
+        try:
+            self.btn_select_mode.configure(text=("退出多选" if self._select_mode else "多选"))
+        except Exception:
+            pass
+        for sid in list(getattr(self, "_tiles", {}).keys()):
+            tile = self._tiles.get(sid)
+            chk = tile.get("check") if tile else None
+            if chk is not None:
+                try:
+                    if self._select_mode:
+                        chk.pack(side="left", padx=(8, 0))
+                    else:
+                        chk.pack_forget()
+                except Exception:
+                    pass
+            self._style_tile(sid)
+        try:
+            if self._select_mode:
+                self.select_bar.pack(fill="x", pady=(6, 0))
+            else:
+                self.select_bar.pack_forget()
+        except Exception:
+            pass
+        self._update_select_bar()
+        if self._select_mode:
+            self._set_status("多选模式：点卡片勾选，删除选中后音频文件仍保留在 语音包/ 文件夹", "info")
+        else:
+            self._set_status("已退出多选模式", "info")
+
+    def _toggle_tile_selection(self, sid):
+        if not getattr(self, "_select_mode", False):
+            return
+        if sid in self._selected_ids:
+            self._selected_ids.discard(sid)
+        else:
+            self._selected_ids.add(sid)
+        self._style_tile(sid)
+        self._update_select_bar()
+
+    def _select_all_visible(self):
+        if not getattr(self, "_select_mode", False):
+            return
+        for snd in self._library_visible_sounds():
+            sid = snd.get("id")
+            if sid:
+                self._selected_ids.add(sid)
+        for sid in list(getattr(self, "_tiles", {}).keys()):
+            self._style_tile(sid)
+        self._update_select_bar()
+
+    def _clear_selection(self):
+        self._selected_ids.clear()
+        for sid in list(getattr(self, "_tiles", {}).keys()):
+            self._style_tile(sid)
+        self._update_select_bar()
+
+    def _update_select_bar(self):
+        try:
+            n = len(getattr(self, "_selected_ids", set()))
+            self.select_info_lbl.configure(text="已选 %d 个" % n)
+            self.btn_delete_selected.configure(text=("删除选中 (%d)" % n if n else "删除选中"))
+        except Exception:
+            pass
+
+    def _delete_selected(self):
+        ids = list(getattr(self, "_selected_ids", set()))
+        if not ids:
+            return
+        try:
+            if not messagebox.askyesno(
+                    "批量删除语音包",
+                    "从列表里移除选中的 %d 个语音包？\n（音频文件仍保留在 语音包/ 文件夹）" % len(ids),
+                    parent=self.win):
+                return
+        except Exception:
+            return
+        removed = 0
+        for sid in ids:
+            try:
+                if not self.lib.remove_sound(sid):
+                    continue
+                with self._pcm_lock:
+                    self._pcm.pop(sid, None)
+                    self._futures.pop(sid, None)
+                    self._decode_errors.pop(sid, None)
+                if self._playing == sid:
+                    try:
+                        self.player.stop()
+                    except Exception:
+                        pass
+                removed += 1
+            except Exception:
+                continue
+        self._selected_ids.clear()
+        self._rebuild_grid()
+        self._register_hotkeys()
+        self._update_select_bar()
+        self._set_status("已移除 %d 个语音包" % removed, "info" if removed else "warn")
 
     def _refresh_library_filter_buttons(self):
         for mode, btn in getattr(self, "filter_btns", {}).items():
@@ -4278,6 +4517,9 @@ class SoundBoardWindow(WheelEditorMixin):
 
     def _apply_library_filter(self):
         try:
+            if getattr(self, "_selected_ids", None):
+                self._selected_ids.clear()
+                self._update_select_bar()
             self._rebuild_grid()
             if hasattr(self, "canvas"):
                 self.canvas.yview_moveto(0.0)
@@ -4430,24 +4672,26 @@ class SoundBoardWindow(WheelEditorMixin):
                          fg=ON_TX if hk_active else MUTED,
                          font=("Microsoft YaHei UI", 8, "bold"), padx=8, pady=3)
         badge.pack(side="left")
+        check = tk.Label(top, text="○", bg=CARD, fg=MUTED,
+                         font=("Microsoft YaHei UI", 8, "bold"), padx=4, pady=2)
         edit_img = load_icon("edit.png", 16)
         edit = tk.Label(top, image=edit_img, bg=CARD, cursor="hand2", padx=4, pady=2) \
             if edit_img is not None else tk.Label(top, text="✎", bg=CARD, fg=MUTED,
                                                   font=("Segoe UI Symbol", 10), cursor="hand2", padx=4)
         edit.pack(side="right")
-        edit.bind("<Button-1>", lambda e, i=sid: self._edit_sound(i))
+        edit.bind("<Button-1>", lambda e, i=sid: self._tile_action(i, "edit"))
         del_img = load_icon("trash.png", 16)
         delete = tk.Label(top, image=del_img, bg=CARD, cursor="hand2", padx=4, pady=2) \
             if del_img is not None else tk.Label(top, text="×", bg=CARD, fg=ERR_C,
                                                   font=("Segoe UI Symbol", 12),
                                                   cursor="hand2", padx=4)
         delete.pack(side="right", padx=(0, 2))
-        delete.bind("<Button-1>", lambda e, i=sid: self._remove_sound(i))
+        delete.bind("<Button-1>", lambda e, i=sid: self._tile_action(i, "delete"))
         star = tk.Label(top, text=("★" if snd.get("favorite") else "☆"), bg=CARD,
                         fg=(WARN_C if snd.get("favorite") else MUTED),
                         font=("Segoe UI Symbol", 12), cursor="hand2", padx=4, pady=0)
         star.pack(side="right", padx=(0, 2))
-        star.bind("<Button-1>", lambda e, i=sid: self._toggle_favorite(i))
+        star.bind("<Button-1>", lambda e, i=sid: self._tile_action(i, "favorite"))
 
         name = tk.Label(host, text=snd.get("name", ""), bg=CARD, fg=TEXT,
                         font=("Microsoft YaHei UI", 12, "bold"), anchor="w", justify="left",
@@ -4457,13 +4701,40 @@ class SoundBoardWindow(WheelEditorMixin):
                        font=("Microsoft YaHei UI", 8), anchor="w")
         sub.pack(fill="x", padx=14, pady=(3, 12))
 
-        tile = {"card": card, "body": host, "top": top, "badge": badge,
+        if getattr(self, "_select_mode", False):
+            try:
+                check.pack(side="left", padx=(8, 0))
+            except Exception:
+                pass
+        tile = {"card": card, "body": host, "top": top, "badge": badge, "check": check,
                 "name": name, "sub": sub, "edit": edit, "delete": delete, "star": star}
         self._tiles[sid] = tile
-        for w in (card, host, top, badge, name, sub):
-            w.bind("<Button-1>", lambda e, i=sid: self._play_sound(i))
-            w.bind("<Double-Button-1>", lambda e, i=sid: self._rename_sound(i))
+        for w in (card, host, top, badge, name, sub, check):
+            w.bind("<Button-1>", lambda e, i=sid: self._tile_primary(i))
+            w.bind("<Double-Button-1>", lambda e, i=sid: self._tile_secondary(i))
         self._style_tile(sid)
+
+    def _tile_primary(self, sid):
+        if getattr(self, "_select_mode", False):
+            self._toggle_tile_selection(sid)
+        else:
+            self._play_sound(sid)
+
+    def _tile_secondary(self, sid):
+        if getattr(self, "_select_mode", False):
+            return
+        self._rename_sound(sid)
+
+    def _tile_action(self, sid, action):
+        if getattr(self, "_select_mode", False):
+            self._toggle_tile_selection(sid)
+            return
+        if action == "edit":
+            self._edit_sound(sid)
+        elif action == "delete":
+            self._remove_sound(sid)
+        elif action == "favorite":
+            self._toggle_favorite(sid)
 
     def _sub_text(self, snd):
         sid = snd["id"]
@@ -4483,7 +4754,7 @@ class SoundBoardWindow(WheelEditorMixin):
         playing = (self._playing == sid)
         bgc = PLAY_BG if playing else CARD
         for w in (t.get("body"), t["top"], t["name"], t["sub"], t["edit"],
-                  t.get("delete"), t.get("star")):
+                  t.get("delete"), t.get("star"), t.get("check")):
             if w is None:
                 continue
             try:
@@ -4506,6 +4777,15 @@ class SoundBoardWindow(WheelEditorMixin):
                                 text=("★" if fav else "☆"))
         except Exception:
             pass
+        chk = t.get("check")
+        if chk is not None and getattr(self, "_select_mode", False):
+            sel = sid in getattr(self, "_selected_ids", set())
+            try:
+                chk.configure(text=("✓ 已选" if sel else "○"),
+                              fg=("#ffffff" if sel else MUTED),
+                              bg=(ON if sel else bgc))
+            except Exception:
+                pass
 
     def _update_head_state(self):
         sounds = self.lib.list_files()
@@ -4941,14 +5221,71 @@ class SoundBoardWindow(WheelEditorMixin):
             return
         self._import_paths(files[:MAX_FILES_PER_IMPORT])
 
+    @staticmethod
+    def _file_digest(path, chunk=1 << 20):
+        import hashlib
+        h = hashlib.sha1()
+        with open(path, "rb") as f:
+            while True:
+                block = f.read(chunk)
+                if not block:
+                    break
+                h.update(block)
+        return h.hexdigest()
+
     def _import_paths(self, files):
         ok_n = 0
+        skipped = 0
         errors = []
+        # 内容相同的文件视为重复：先按大小筛候选，再逐个比对 SHA-1
+        existing = {}
+        for snd in self.lib.list_files():
+            try:
+                p = self.lib.resolve(snd)
+                sz = os.path.getsize(p)
+            except Exception:
+                continue
+            existing.setdefault(sz, []).append([snd.get("name") or os.path.basename(p), p, None])
         for src in files:
+            size = -1
+            src_hash = None
+            try:
+                size = os.path.getsize(src)
+            except Exception:
+                pass
+            duplicate = False
+            cands = existing.get(size) if size >= 0 else None
+            if cands:
+                try:
+                    src_hash = self._file_digest(src)
+                except Exception:
+                    src_hash = None
+                if src_hash:
+                    for item in cands:
+                        if item[2] is None:
+                            try:
+                                item[2] = self._file_digest(item[1])
+                            except Exception:
+                                item[2] = ""
+                        if item[2] == src_hash:
+                            duplicate = True
+                            break
+            if duplicate:
+                skipped += 1
+                continue
             try:
                 snd = self.lib.import_file(src, hotkey=self._next_hotkey())
                 self._sounds_by_id[snd["id"]] = snd
                 ok_n += 1
+                if size >= 0:
+                    if src_hash is None:
+                        try:
+                            src_hash = self._file_digest(src)
+                        except Exception:
+                            src_hash = None
+                    if src_hash:
+                        existing.setdefault(size, []).append(
+                            [snd.get("name") or os.path.basename(src), src, src_hash])
             except Exception as exc:
                 errors.append("%s：%s" % (os.path.basename(src), exc))
         self._rebuild_grid()
@@ -4957,7 +5294,12 @@ class SoundBoardWindow(WheelEditorMixin):
             if snd["id"] in self._sounds_by_id:
                 self._submit_decode(snd)
         if errors:
-            self._set_status("已导入 %d 个；%d 个失败：%s" % (ok_n, len(errors), errors[0]), "warn")
+            self._set_status("已导入 %d 个；跳过 %d 个重复；%d 个失败：%s"
+                             % (ok_n, skipped, len(errors), errors[0]), "warn")
+        elif skipped and not ok_n:
+            self._set_status("没有导入：%d 个音频与库存内容重复，已自动跳过" % skipped, "info")
+        elif skipped:
+            self._set_status("已导入 %d 个；跳过 %d 个重复音频" % (ok_n, skipped), "ok")
         else:
             self._set_status("已导入 %d 个音频，已自动分配快捷键；点 ✎ 可修改名称/快捷键/音量" % ok_n, "ok")
 

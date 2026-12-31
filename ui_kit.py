@@ -441,7 +441,10 @@ class RoundedCard(tk.Canvas):
 
     def set_glow(self, color=None):
         """Enable/disable an animated glow ring (color = wheel highlight color)."""
-        self._glow_color = color or None
+        new = color or None
+        if new == self._glow_color:
+            return
+        self._glow_color = new
         if not self._glow_color:
             self._glow_items = []
         self._redraw()
@@ -705,5 +708,11 @@ class ScrollHub:
             if steps == 0:
                 steps = -1 if delta > 0 else 1
             cv.yview_scroll(steps, "units")
+            cb = getattr(cv, "_scroll_notify", None)
+            if cb is not None:
+                try:
+                    cb()
+                except Exception:
+                    pass
         except Exception:
             pass
