@@ -1970,6 +1970,7 @@ class SoundBoardWindow(WheelEditorMixin):
         self._preview_sid = None
         self._preview_t0 = 0.0
         self._preview_dur = 0.0
+        self._preview_gain = 0.0
         self._replay_requested = False
         self._clear_preselect_requested = False
         self._media_state = None
@@ -4950,6 +4951,7 @@ class SoundBoardWindow(WheelEditorMixin):
                 self._preview_sid = sid
                 self._preview_t0 = time.time()
                 self._preview_dur = float(len(pcm)) / float(RATE)
+                self._preview_gain = float(gain)
             except Exception:
                 pass
             self._set_status("试听：%s（试听音量 %d%%）" % (snd.get("name", ""), round(self._preview_volume * 100)), "info")
@@ -4965,6 +4967,35 @@ class SoundBoardWindow(WheelEditorMixin):
                 sd.stop()
             except Exception:
                 pass
+
+    def _seek_preview_to(self, seconds):
+        """Restart the local preview from ``seconds`` so the playbar can seek."""
+        sid = getattr(self, "_preview_sid", None)
+        if not sid or sd is None or np is None:
+            return False
+        snd = self._sounds_by_id.get(sid) or self.lib.get_sound(sid)
+        if not snd:
+            return False
+        try:
+            pcm = self._pcm_for(snd)
+            dur = len(pcm) / float(RATE)
+            seconds = max(0.0, min(float(seconds), max(0.0, dur - 0.05)))
+            offset = int(seconds * RATE)
+            gain = float(getattr(self, "_preview_gain", 0.0) or 0.0)
+            if gain <= 0.0:
+                gain = float(snd.get("gain", 1.0)) * float(self._preview_volume)
+            device = self._device_by_name.get(self.mon_var.get())
+            data = pcm.astype(np.float32) * (gain / 32768.0)
+            try:
+                sd.stop()
+            except Exception:
+                pass
+            sd.play(data[offset:], samplerate=RATE, device=device)
+            self._preview_t0 = time.time() - seconds
+            self._preview_dur = dur
+            return True
+        except Exception:
+            return False
 
     def _play_sound(self, sid, from_thread=False, gain_override=None):
         snd = self._sounds_by_id.get(sid) or self.lib.get_sound(sid)
@@ -5513,6 +5544,7 @@ class SoundBoardWindow(WheelEditorMixin):
         if getattr(self, "_playbar_scrubbing", False):
             return
         pos, total = 0, 0
+        normal_playing = False
         try:
             playing = True
             if hasattr(self.player, "current_id"):
@@ -5521,8 +5553,20 @@ class SoundBoardWindow(WheelEditorMixin):
                 p = self.player.progress()
                 if p:
                     pos, total = p
+                    normal_playing = total > 0
         except Exception:
             pos, total = 0, 0
+        if not normal_playing:
+            # 编辑/转盘/语音包库的本地试听走 sd.play，用起始时间和总时长推进进度条
+            psid = getattr(self, "_preview_sid", None)
+            pdur = float(getattr(self, "_preview_dur", 0.0) or 0.0)
+            if psid and pdur > 0.0:
+                elapsed = time.time() - float(getattr(self, "_preview_t0", 0.0) or 0.0)
+                if 0.0 <= elapsed < pdur:
+                    pos, total = int(max(0.0, elapsed) * RATE), int(pdur * RATE)
+                else:
+                    self._preview_sid = None
+                    pos, total = 0, 0
         self._set_playbar(pos, total)
 
     def _playbar_frame_at(self, x):
@@ -5541,11 +5585,14 @@ class SoundBoardWindow(WheelEditorMixin):
         frame, total = self._playbar_frame_at(x)
         if total <= 0:
             return
-        try:
-            if hasattr(self.player, "seek"):
-                self.player.seek(frame)
-        except Exception:
-            pass
+        if getattr(self, "_playing", None):
+            try:
+                if hasattr(self.player, "seek"):
+                    self.player.seek(frame)
+            except Exception:
+                pass
+        elif getattr(self, "_preview_sid", None):
+            self._seek_preview_to(frame / float(RATE))
         self._playbar_shown = (frame, total)
         self._draw_playbar()
         try:
