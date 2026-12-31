@@ -188,9 +188,9 @@ class WheelEditorMixin:
         tk.Label(pcol, text="开关 = 是否出现在切换选择器里；点名字切换", bg=BG, fg=MUTED,
                  font=("Microsoft YaHei UI", 8)).pack(anchor="w", pady=(2, 4))
         pf = tk.Frame(pcol, bg=BG)
-        pf.pack(fill="x", pady=(0, 10))
+        pf.pack(fill="both", expand=True, pady=(0, 10))
         self.preset_canvas = tk.Canvas(pf, width=230, height=146, bg=BG,
-                                       highlightthickness=0, bd=0, yscrollincrement=22)
+                                       highlightthickness=0, bd=0, yscrollincrement=50)
         psb = (make_scrollbar(pf, self.preset_canvas.yview) if make_scrollbar is not None
                else tk.Scrollbar(pf, orient="vertical", command=self.preset_canvas.yview,
                                  bg=CARD2, troughcolor=BG, highlightthickness=0, bd=0, width=10))
@@ -613,6 +613,14 @@ class WheelEditorMixin:
             lbl.pack(side="left", fill="x", expand=True, padx=(0, 6), pady=6)
             lbl.bind("<Button-1>", lambda e, pid=pid: self._select_wheel_preset(pid))
             host.bind("<Button-1>", lambda e, pid=pid: self._select_wheel_preset(pid))
+        try:
+            # 少预设时把列表高度撑到能完整显示每一行，避免只露出半张卡片边框
+            n = len(self._we_presets())
+            self.preset_canvas.configure(height=min(340, max(146, n * 50 + 8)))
+            self.preset_canvas.update_idletasks()
+            self.preset_canvas.configure(scrollregion=self.preset_canvas.bbox("all"))
+        except Exception:
+            pass
 
     def _on_wheel_enabled_toggle(self, pid, var):
         presets = self._we_presets()
@@ -684,12 +692,12 @@ class WheelEditorMixin:
             left = self._we_left
             pcol = self._we_preset_col
             lcol = self._we_lib_col
-            pcol.grid_configure(row=0, column=0, sticky="nw", padx=0, pady=0)
+            pcol.grid_configure(row=0, column=0, sticky="nsew", padx=0, pady=0)
             if wide:
-                lcol.grid_configure(row=0, column=1, sticky="nsw", padx=(24, 0), pady=0)
+                lcol.grid_configure(row=0, column=1, sticky="nsew", padx=(24, 0), pady=0)
                 left.grid_rowconfigure(0, weight=1)
                 left.grid_rowconfigure(1, weight=0)
-                left.grid_columnconfigure(0, weight=0)
+                left.grid_columnconfigure(0, weight=1)
                 left.grid_columnconfigure(1, weight=0)
             else:
                 lcol.grid_configure(row=1, column=0, sticky="nsew", padx=0, pady=(10, 0))
